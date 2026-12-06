@@ -75,6 +75,9 @@ export interface TrajectoryPoint {
   y: number; // Raw telemetry Y coordinate
   t: number; // Elapsed seconds since lap start
   sector: number; // 1, 2, or 3
+  speed?: number | null; // Recorded car speed in km/h (FIA car_data telemetry)
+  throttle?: number | null; // Throttle application in percent (0-100)
+  brake?: number | null; // Brake application in percent (0 or 100)
 }
 
 export interface DriverTrajectory {

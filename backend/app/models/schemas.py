@@ -83,6 +83,15 @@ class TrajectoryPoint(BaseModel):
     y: float = Field(..., description="Raw telemetry Y coordinate")
     t: float = Field(..., description="Elapsed seconds since lap start")
     sector: int = Field(1, description="Circuit sector at this timestamp (1, 2, or 3)")
+    speed: Optional[int] = Field(
+        None, description="Recorded car speed in km/h at this timestamp (FIA car_data)"
+    )
+    throttle: Optional[int] = Field(
+        None, description="Throttle application in percent (0-100) at this timestamp"
+    )
+    brake: Optional[int] = Field(
+        None, description="Brake application in percent (0 or 100) at this timestamp"
+    )
 
 
 class TrajectoryResponse(BaseModel):

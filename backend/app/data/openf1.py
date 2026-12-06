@@ -235,6 +235,75 @@ class OpenF1Client:
         if not locs:
             return None
 
+        # Real car telemetry (speed km/h, throttle 0-100 %, brake 0/100 at
+        # ~3.7 Hz) for the exact same lap window. The HUD displays these
+        # genuine FIA car-data values — speed is never estimated from
+        # positional curvature, which was inaccurate.
+        car = await self.get(
+            "car_data",
+            {
+                "session_key": session_key,
+                "driver_number": driver_number,
+                "date>=": fmt(start_dt),
+                "date<=": fmt(start_dt + timedelta(seconds=lap_duration)),
+            },
+        )
+        car_sorted = sorted(car, key=lambda q: q.get("date") or "")
+
+        def build_timeline(field: str) -> tuple[list[float], list[int]]:
+            """Turns raw car_data samples into a strictly increasing
+            (elapsed-time, value) timeline for one telemetry channel."""
+            ts: list[float] = []
+            vals: list[int] = []
+            for c in car_sorted:
+                v = c.get(field)
+                if not isinstance(v, (int, float)):
+                    continue
+                try:
+                    c_dt = datetime.fromisoformat(c["date"])
+                except Exception:
+                    continue
+                t = max(0.0, min((c_dt - start_dt).total_seconds(), lap_duration))
+                # Enforce strictly increasing timestamps, mirroring the
+                # location samples so interpolation never sees a zero span
+                if ts and t <= ts[-1]:
+                    continue
+                ts.append(t)
+                vals.append(int(round(v)))
+            return ts, vals
+
+        def interp_timeline(ts: list[float], vals: list[int], t: float) -> Optional[int]:
+            """Linearly interpolates a telemetry timeline at elapsed time t."""
+            if not ts:
+                return None
+            if t <= ts[0]:
+                return vals[0]
+            if t >= ts[-1]:
+                return vals[-1]
+            lo, hi = 0, len(ts) - 1
+            while lo < hi - 1:
+                mid = (lo + hi) // 2
+                if ts[mid] <= t:
+                    lo = mid
+                else:
+                    hi = mid
+            span = ts[hi] - ts[lo]
+            f = (t - ts[lo]) / span if span > 0 else 0.0
+            return int(round(vals[lo] + (vals[hi] - vals[lo]) * f))
+
+        speed_ts, speed_vals = build_timeline("speed")
+        throttle_ts, throttle_vals = build_timeline("throttle")
+        brake_ts, brake_vals = build_timeline("brake")
+
+        def speed_at(t: float) -> Optional[int]:
+            return interp_timeline(speed_ts, speed_vals, t)
+
+        def throttle_at(t: float) -> Optional[int]:
+            return interp_timeline(throttle_ts, throttle_vals, t)
+
+        def brake_at(t: float) -> Optional[int]:
+            return interp_timeline(brake_ts, brake_vals, t)
+
         points: list[dict[str, Any]] = []
         last_t = -1.0
         for p in sorted(locs, key=lambda q: q.get("date") or ""):
@@ -265,6 +334,9 @@ class OpenF1Client:
                     "y": p["y"],
                     "t": round(t, 4),
                     "sector": sector,
+                    "speed": speed_at(t),
+                    "throttle": throttle_at(t),
+                    "brake": brake_at(t),
                 }
             )
 

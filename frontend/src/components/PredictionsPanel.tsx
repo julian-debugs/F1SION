@@ -332,25 +332,49 @@ const PodiumStep: React.FC<{
   height: string;
   onSelect(): void;
   featured?: boolean;
-}> = memo(function PodiumStep({ driver, place, height, onSelect, featured }) {
+  isSelected?: boolean;
+}> = memo(function PodiumStep({ driver, place, height, onSelect, featured, isSelected }) {
   const color = driver.team_colour;
   const rankColor =
     place === 1 ? 'text-yellow-400' : place === 2 ? 'text-zinc-300' : 'text-amber-600';
   // Small, crisp headshot: far below its native resolution, so it can
-  // never look pixelated. Rest of the card distributes the content.
-  const photoWrap = featured ? 'h-[6.5rem] w-24' : 'h-[5.5rem] w-20';
+  // never look pixelated. Same portrait ratio on every step — a small square
+  // box at full zoom crops the head hard and reads as "cut off".
+  const photoWrap = featured ? 'h-[6.5rem] w-24' : 'h-24 w-20';
+  const photoZoom = featured ? 'scale-[1.3]' : 'scale-[1.15]';
 
   return (
     <button
       onClick={onSelect}
-      className="group relative flex flex-col items-stretch w-full rounded-2xl border overflow-hidden transition-all duration-200 hover:scale-[1.02] focus:outline-none"
+      aria-pressed={isSelected}
+      className="group relative flex flex-col items-stretch w-full rounded-2xl border overflow-hidden transition-[transform,box-shadow,border-color] duration-200 hover:scale-[1.02] focus:outline-none"
       style={{
         height,
-        borderColor: featured ? `${color}aa` : 'rgba(255,255,255,0.1)',
-        background: `linear-gradient(180deg, ${color}26 0%, ${color}10 45%, rgba(0,0,0,0.45) 100%)`,
-        boxShadow: featured ? `0 0 34px ${color}38` : undefined,
+        // Persistent compositing layer: without it the hover scale promotes
+        // the layer on hover/click, which re-groups the mix-blend-screen
+        // cursor glow above it and flashes the card white for one frame
+        willChange: 'transform',
+        borderColor: isSelected
+          ? 'rgba(255,255,255,0.45)'
+          : featured
+          ? `${color}aa`
+          : 'rgba(255,255,255,0.1)',
+        background: `linear-gradient(180deg, ${color}${isSelected ? '3d' : '26'} 0%, ${
+          color
+        }10 45%, rgba(0,0,0,0.45) 100%)`,
+        boxShadow: isSelected
+          ? `0 0 0 2px ${color}, 0 0 26px ${color}59`
+          : featured
+          ? `0 0 34px ${color}38`
+          : undefined,
       }}
     >
+      {/* Selection tag — obvious but small */}
+      {isSelected && (
+        <span className="absolute top-2 right-2 z-10 rounded-full border border-white/[0.35] bg-black/50 px-1.5 py-px text-[8px] font-mono font-bold tracking-widest text-white">
+          SELECTED
+        </span>
+      )}
       {/* Photo + name section: content distributed over the full card width */}
       <div className="relative flex-1 min-h-0 flex flex-col items-center justify-center gap-2 pt-3 px-2">
         {/* Soft team-colour halo behind the headshot */}
@@ -366,7 +390,7 @@ const PodiumStep: React.FC<{
             <img
               src={cleanHeadshotUrl(driver.headshot_url, driver.driver_number)}
               alt={driver.name_acronym}
-              className="absolute inset-0 h-full w-full object-cover object-top bg-black/30 scale-[1.3] origin-top"
+              className={`absolute inset-0 h-full w-full object-cover object-top bg-black/30 origin-top ${photoZoom}`}
               onError={(e) => {
                 (e.target as HTMLImageElement).style.display = 'none';
               }}
@@ -450,6 +474,13 @@ const DriverDetail: React.FC<{ driver: DriverPrediction; rank: number; onClose: 
   function DriverDetail({ driver, rank, onClose }) {
     const color = driver.team_colour;
     const fullName = formatDriverName(driver.full_name, driver.name_acronym);
+    // Scroll reset on driver switch. The panel itself is NOT remounted on a
+    // driver change (no key remount upstream) so the probability bars can
+    // animate smoothly between drivers instead of snapping to their end value.
+    const bodyRef = useRef<HTMLDivElement | null>(null);
+    useEffect(() => {
+      bodyRef.current?.scrollTo({ top: 0 });
+    }, [driver.driver_number]);
 
     return (
       <div className="flex flex-col flex-1 min-h-0 overflow-hidden rounded-2xl border border-white/[0.1] bg-gradient-to-b from-white/[0.04] to-black/60 shadow-[0_16px_40px_rgba(0,0,0,0.5)] backdrop-blur-2xl">
@@ -484,7 +515,7 @@ const DriverDetail: React.FC<{ driver: DriverPrediction; rank: number; onClose: 
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-5">
+        <div ref={bodyRef} className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-5">
           {/* Hero numbers: the driver's PREDICTED RANK (matches the leaderboard)
               + the raw continuous model score as context */}
           <div className="flex items-end justify-between gap-3">
@@ -641,28 +672,32 @@ const PredictedRow: React.FC<{
 
         <DriverAvatar driver={driver} size="lg" />
 
-        {/* Name & team */}
-        <div className="min-w-0 flex-1">
-          <div className="flex items-baseline gap-2.5 flex-wrap">
+        {/* Name & team — min-width floor so the column can never collapse
+            on narrow screens; overflow is handled by truncation instead of
+            ugly mid-word wrapping */}
+        <div className="min-w-[130px] flex-1">
+          <div className="flex items-baseline gap-2 min-w-0">
             <span
               className="shrink-0 text-lg tracking-wide text-white"
               style={{ fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif' }}
             >
               {driver.name_acronym}
             </span>
-            <span className="text-sm text-zinc-200 truncate leading-tight">{fullName}</span>
+            <span className="min-w-0 text-sm text-zinc-200 truncate leading-tight">{fullName}</span>
           </div>
-          <div className="flex items-center gap-1.5 mt-1">
-            <span className="text-xs font-medium text-zinc-400 truncate">{driver.team_name}</span>
-            <span className="text-xs font-mono text-zinc-500">
+          <div className="flex items-center gap-1.5 mt-1 min-w-0">
+            <span className="min-w-0 text-xs font-medium text-zinc-400 truncate">{driver.team_name}</span>
+            <span className="shrink-0 text-xs font-mono text-zinc-500 whitespace-nowrap">
               · grid {driver.grid_position ? `P${driver.grid_position}` : '—'}
             </span>
           </div>
         </div>
       </div>
 
-      {/* Win bar (main visible metric) */}
-      <div className="hidden sm:block w-56 shrink-0 ml-2">
+      {/* Win bar (main visible metric). Flexible: grows into the free space
+          right of the percentage up to its old 224px cap, and shrinks first
+          when the row gets tight — so the name column keeps priority. */}
+      <div className="hidden sm:block flex-1 min-w-0 max-w-56 ml-2">
         <GlassInfo hintKey="winChance">
           <div className="flex items-center gap-3 w-full">
             <span className="shrink-0 text-xs font-mono text-zinc-400 uppercase">WIN</span>
@@ -682,8 +717,11 @@ const PredictedRow: React.FC<{
         </GlassInfo>
       </div>
 
-      {/* Podium / points / expected points */}
-      <div className="hidden md:flex items-center gap-1.5 shrink-0 ml-4 font-mono">
+      {/* Podium / points / expected points — only from xl up: inside the
+          lg 8-column grid the row is too narrow for these three extra
+          columns, which used to squeeze the name into garbage. The detail
+          panel on the left still shows all three values. */}
+      <div className="hidden xl:flex items-center gap-1.5 shrink-0 ml-4 font-mono">
         <GlassInfo hintKey="podiumChance">
           <span className="text-xs text-zinc-400 uppercase hover:text-white cursor-help">
             Pod.{' '}
@@ -709,7 +747,7 @@ const PredictedRow: React.FC<{
       </div>
 
       {/* Gap in positions */}
-      <div className="shrink-0 ml-4 w-12 text-right">
+      <div className="hidden md:block shrink-0 ml-4 w-12 text-right">
         {gapToLeader > 0.25 ? (
           <span className="text-sm font-mono text-zinc-400">−{gapToLeader.toFixed(0)}</span>
         ) : null}
@@ -960,8 +998,9 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
                     <PodiumStep
                       driver={podium[1]}
                       place={2}
-                      height="13rem"
+                      height="14.5rem"
                       featured={false}
+                      isSelected={selectedNumber === podium[1].driver_number}
                       onSelect={() => setSelectedNumber(podium[1].driver_number)}
                     />
                   </div>
@@ -971,6 +1010,7 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
                       place={1}
                       height="16rem"
                       featured
+                      isSelected={selectedNumber === podium[0].driver_number}
                       onSelect={() => setSelectedNumber(podium[0].driver_number)}
                     />
                   </div>
@@ -978,8 +1018,9 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
                     <PodiumStep
                       driver={podium[2]}
                       place={3}
-                      height="11.5rem"
+                      height="13rem"
                       featured={false}
+                      isSelected={selectedNumber === podium[2].driver_number}
                       onSelect={() => setSelectedNumber(podium[2].driver_number)}
                     />
                   </div>
@@ -994,7 +1035,6 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
                 the P number here ALWAYS matches the leaderboard on the right */}
             {selectedDriver ? (
               <DriverDetail
-                key={selectedDriver.driver_number}
                 driver={selectedDriver}
                 rank={
                   (prediction.predictions.findIndex(

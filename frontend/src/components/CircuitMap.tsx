@@ -58,6 +58,9 @@ interface PathPoint {
 
 interface TimedPathPoint extends PathPoint {
   t: number;
+  speed?: number; // Recorded km/h at this sample (FIA car_data)
+  throttle?: number; // Throttle application in percent (0-100)
+  brake?: number; // Brake application in percent (0 or 100)
 }
 
 type LapPosition = { x: number; y: number } | null;
@@ -153,6 +156,12 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
   const playheadFillRef = useRef<HTMLDivElement | null>(null);
   const playheadThumbRef = useRef<HTMLDivElement | null>(null);
   const trailRef = useRef<SVGPathElement | null>(null);
+  // Speed HUD: painted per-frame outside React, like the playhead
+  const speedKmhRef = useRef<HTMLDivElement | null>(null);
+  const speedMphRef = useRef<HTMLSpanElement | null>(null);
+  // Pedal bars, same per-frame painting as the speed readout
+  const throttleBarRef = useRef<HTMLDivElement | null>(null);
+  const brakeBarRef = useRef<HTMLDivElement | null>(null);
   // Cached measurements: stage pixel size (ResizeObserver) and card size
   // (measured once per mount) — avoids per-frame layout reads
   const stageSizeRef = useRef({ w: 0, h: 0 });
@@ -387,6 +396,9 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
         x: offsetX + ((p.x - min_x) / safeWidth) * drawWidth,
         y: offsetY + ((max_y - p.y) / safeHeight) * drawHeight,
         t: p.t,
+        speed: typeof p.speed === 'number' ? p.speed : undefined,
+        throttle: typeof p.throttle === 'number' ? p.throttle : undefined,
+        brake: typeof p.brake === 'number' ? p.brake : undefined,
       }))
       .sort((a, b) => a.t - b.t);
   }, [layout, trajectory]);
@@ -412,6 +424,13 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
     }
     return { d, cum, ts: timed.map((p) => p.t), total: cum[cum.length - 1] };
   }, [trajectoryPts, mappedPoints, totalLapDuration]);
+
+  // The speed HUD only renders when the trajectory carries real speed
+  // telemetry (FIA car_data). Without it nothing is shown — no estimates.
+  const hasSpeedTelemetry = useMemo(
+    () => trajectoryPts.some((pt) => typeof pt.speed === 'number'),
+    [trajectoryPts]
+  );
 
   // Paints the current playback position straight to the DOM: car marker,
   // hover card position, and playhead. Called from the rAF loop and on scrub,
@@ -477,6 +496,47 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
           drawn = cum[lo] + (cum[hi] - cum[lo]) * f;
         }
         trailRef.current.style.strokeDasharray = `${drawn.toFixed(1)} ${(total + 10).toFixed(1)}`;
+      }
+
+      // Telemetry HUD: interpolate the recorded channels at the current lap
+      // time, using the same bracketing samples as the car position — the
+      // numbers therefore always match where the car is on track. Values are
+      // genuine FIA car_data telemetry, unaffected by the playback speed.
+      if ((speedKmhRef.current || throttleBarRef.current || brakeBarRef.current) && trajectoryPts.length >= 2) {
+        const lapTime = Math.min(Math.max(p, 0), 1) * totalLapDuration;
+        const pts = trajectoryPts;
+        const sample = (field: 'speed' | 'throttle' | 'brake'): number | undefined => {
+          if (lapTime <= pts[0].t) return pts[0][field];
+          if (lapTime >= pts[pts.length - 1].t) return pts[pts.length - 1][field];
+          let lo = 0;
+          let hi = pts.length - 1;
+          while (lo < hi - 1) {
+            const mid = (lo + hi) >>> 1;
+            if (pts[mid].t <= lapTime) lo = mid;
+            else hi = mid;
+          }
+          const span = pts[hi].t - pts[lo].t;
+          const f = span > 0 ? (lapTime - pts[lo].t) / span : 0;
+          const a = pts[lo][field];
+          const b = pts[hi][field];
+          if (a === undefined || b === undefined) return a ?? b;
+          return a + (b - a) * f;
+        };
+
+        const kmh = sample('speed');
+        if (speedKmhRef.current && speedMphRef.current && kmh !== undefined) {
+          speedKmhRef.current.textContent = String(Math.round(kmh));
+          // 1 km/h = 0.621371192 mph
+          speedMphRef.current.textContent = String(Math.round(kmh * 0.621371192));
+        }
+        if (throttleBarRef.current) {
+          const thr = sample('throttle') ?? 0;
+          throttleBarRef.current.style.height = `${Math.min(Math.max(thr, 0), 100).toFixed(0)}%`;
+        }
+        if (brakeBarRef.current) {
+          const brk = sample('brake') ?? 0;
+          brakeBarRef.current.style.height = `${Math.min(Math.max(brk, 0), 100).toFixed(0)}%`;
+        }
       }
 
       const pct = `${(p * 100).toFixed(2)}%`;
@@ -868,23 +928,23 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
               <circle r="3" fill="#ffffff" />
 
               {/* Floating Driver Acronym Pill */}
-              <g transform="translate(12, -9)">
+              <g transform="translate(13, -12)">
                 <rect
                   x="0"
                   y="0"
-                  width="38"
-                  height="18"
-                  rx="9"
+                  width="50"
+                  height="24"
+                  rx="12"
                   fill="rgba(11,13,19,0.92)"
                   stroke={driverColor}
-                  strokeWidth="1.2"
+                  strokeWidth="1.4"
                 />
                 <text
-                  x="19"
-                  y="13"
+                  x="25"
+                  y="17"
                   textAnchor="middle"
                   fill="#ffffff"
-                  fontSize="10"
+                  fontSize="14"
                   fontFamily="Formula1-Display-Bold, Formula1-Bold, sans-serif"
                 >
                   {selectedDriver?.name_acronym || 'P1'}
@@ -1027,6 +1087,50 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
           </div>
         )}
 
+        {/* F1 broadcast-style telemetry HUD: recorded km/h big and bold with
+            mph beneath, pedal bars (brake red, throttle green) alongside —
+            like the real F1 TV board. Painted per-frame via refs. */}
+        {hasSpeedTelemetry && (
+          <div className="pointer-events-none absolute bottom-3 right-4 z-[2] flex select-none items-end gap-3 text-right">
+            {/* Pedal bars: fill from the bottom with the live application */}
+            <div className="flex h-14 items-end gap-1 pb-5">
+              <div className="relative h-full w-1.5 overflow-hidden rounded-full bg-white/10">
+                <div
+                  ref={brakeBarRef}
+                  className="absolute bottom-0 left-0 right-0 rounded-full bg-[#e10600]"
+                  style={{ height: '0%' }}
+                />
+              </div>
+              <div className="relative h-full w-1.5 overflow-hidden rounded-full bg-white/10">
+                <div
+                  ref={throttleBarRef}
+                  className="absolute bottom-0 left-0 right-0 rounded-full bg-[#22c55e]"
+                  style={{ height: '0%' }}
+                />
+              </div>
+            </div>
+            <div>
+              <div
+                ref={speedKmhRef}
+                className="text-[46px] font-extrabold leading-none text-white"
+                style={{
+                  fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif',
+                  textShadow: '0 2px 14px rgba(0,0,0,0.85), 0 0 3px rgba(0,0,0,0.9)',
+                }}
+              >
+                0
+              </div>
+              <div className="-mt-0.5 text-[11px] font-mono font-bold tracking-[0.2em] text-zinc-400">
+                KM/H
+              </div>
+              <div className="mt-1 text-[13px] font-mono font-semibold text-zinc-300">
+                <span ref={speedMphRef}>0</span>{' '}
+                <span className="text-[11px] text-zinc-500">MPH</span>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div className="pointer-events-none absolute bottom-3 left-4 z-[2] rounded-full border border-white/10 bg-black/50 px-2.5 py-1 text-[10px] font-mono text-zinc-400 backdrop-blur-md">
           {isPinned ? 'Card pinned · click the car to release' : 'Hover the car · click to pin'}
         </div>
@@ -1051,16 +1155,6 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
         <div className="relative flex items-center w-full">
           {/* Sector Visual Track Background */}
           <div className="absolute inset-x-0 h-2.5 rounded-full bg-white/[0.05] overflow-hidden border border-white/[0.08] pointer-events-none">
-            {/* Sector 1 Divider */}
-            <div
-              className="absolute top-0 bottom-0 border-r border-white/20 z-10"
-              style={{ left: `${(s1Fraction * 100).toFixed(1)}%` }}
-            />
-            {/* Sector 2 Divider */}
-            <div
-              className="absolute top-0 bottom-0 border-r border-white/20 z-10"
-              style={{ left: `${(s2Fraction * 100).toFixed(1)}%` }}
-            />
             {/* Progress Fill — painted in the team colour, like the lap itself */}
             <div
               ref={playheadFillRef}
@@ -1070,6 +1164,19 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
                 backgroundColor: driverColor,
               }}
             />
+            {/* Sector Dividers — two-tone (light core, dark outline) so they
+                stay visible on top of the progress fill at any team colour */}
+            {[s1Fraction, s2Fraction].map((fraction, i) => (
+              <div
+                key={`sector-divider-${i}`}
+                className="absolute top-0 bottom-0 z-10 w-[2px] -translate-x-1/2"
+                style={{
+                  left: `${(fraction * 100).toFixed(1)}%`,
+                  background: 'rgba(255,255,255,0.65)',
+                  boxShadow: '0 0 0 1px rgba(0,0,0,0.5)',
+                }}
+              />
+            ))}
           </div>
 
           {/* Actual Drag Input on top */}
