@@ -672,28 +672,32 @@ const PredictedRow: React.FC<{
 
         <DriverAvatar driver={driver} size="lg" />
 
-        {/* Name & team */}
-        <div className="min-w-0 flex-1">
-          <div className="flex items-baseline gap-2.5 flex-wrap">
+        {/* Name & team — min-width floor so the column can never collapse
+            on narrow screens; overflow is handled by truncation instead of
+            ugly mid-word wrapping */}
+        <div className="min-w-[130px] flex-1">
+          <div className="flex items-baseline gap-2 min-w-0">
             <span
               className="shrink-0 text-lg tracking-wide text-white"
               style={{ fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif' }}
             >
               {driver.name_acronym}
             </span>
-            <span className="text-sm text-zinc-200 truncate leading-tight">{fullName}</span>
+            <span className="min-w-0 text-sm text-zinc-200 truncate leading-tight">{fullName}</span>
           </div>
-          <div className="flex items-center gap-1.5 mt-1">
-            <span className="text-xs font-medium text-zinc-400 truncate">{driver.team_name}</span>
-            <span className="text-xs font-mono text-zinc-500">
+          <div className="flex items-center gap-1.5 mt-1 min-w-0">
+            <span className="min-w-0 text-xs font-medium text-zinc-400 truncate">{driver.team_name}</span>
+            <span className="shrink-0 text-xs font-mono text-zinc-500 whitespace-nowrap">
               · grid {driver.grid_position ? `P${driver.grid_position}` : '—'}
             </span>
           </div>
         </div>
       </div>
 
-      {/* Win bar (main visible metric) */}
-      <div className="hidden sm:block w-56 shrink-0 ml-2">
+      {/* Win bar (main visible metric). Flexible: grows into the free space
+          right of the percentage up to its old 224px cap, and shrinks first
+          when the row gets tight — so the name column keeps priority. */}
+      <div className="hidden sm:block flex-1 min-w-0 max-w-56 ml-2">
         <GlassInfo hintKey="winChance">
           <div className="flex items-center gap-3 w-full">
             <span className="shrink-0 text-xs font-mono text-zinc-400 uppercase">WIN</span>
@@ -713,8 +717,11 @@ const PredictedRow: React.FC<{
         </GlassInfo>
       </div>
 
-      {/* Podium / points / expected points */}
-      <div className="hidden md:flex items-center gap-1.5 shrink-0 ml-4 font-mono">
+      {/* Podium / points / expected points — only from xl up: inside the
+          lg 8-column grid the row is too narrow for these three extra
+          columns, which used to squeeze the name into garbage. The detail
+          panel on the left still shows all three values. */}
+      <div className="hidden xl:flex items-center gap-1.5 shrink-0 ml-4 font-mono">
         <GlassInfo hintKey="podiumChance">
           <span className="text-xs text-zinc-400 uppercase hover:text-white cursor-help">
             Pod.{' '}
@@ -740,7 +747,7 @@ const PredictedRow: React.FC<{
       </div>
 
       {/* Gap in positions */}
-      <div className="shrink-0 ml-4 w-12 text-right">
+      <div className="hidden md:block shrink-0 ml-4 w-12 text-right">
         {gapToLeader > 0.25 ? (
           <span className="text-sm font-mono text-zinc-400">−{gapToLeader.toFixed(0)}</span>
         ) : null}
