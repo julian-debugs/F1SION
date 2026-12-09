@@ -1,7 +1,7 @@
-import React, { memo } from 'react';
+import React, { memo, useMemo } from 'react';
 import { Driver, DriverLap } from '../types/f1';
 import { Trophy, ChevronRight, Timer } from 'lucide-react';
-import { cleanHeadshotUrl, formatDriverName, formatGap, formatTimeMMSS } from '../utils/driver';
+import { cleanHeadshotUrl, buildStandings, formatDriverName, formatGap, formatPosition, formatTimeMMSS } from '../utils/driver';
 
 interface LeaderboardProps {
   drivers: Driver[];
@@ -19,8 +19,12 @@ export const Leaderboard: React.FC<LeaderboardProps> = memo(function Leaderboard
   driverLap,
   onSelectDriver,
 }) {
-  // Pole reference = fastest lap of the session (P1 in the sorted list)
-  const poleTime = drivers.length ? driverLaps.get(drivers[0].driver_number) : undefined;
+  // Position comes from the API (never the list index); drivers with no
+  // result/time get null -> "—" and sort last
+  const standings = useMemo(() => buildStandings(drivers, driverLaps), [drivers, driverLaps]);
+  const classifiedCount = standings.filter((r) => r.classified).length;
+  // Pole reference = lap of the first classified driver
+  const poleTime = standings.find((r) => r.position === 1)?.lapTime;
 
   return (
     <div className="flex flex-col h-full overflow-hidden rounded-2xl border border-white/[0.08] bg-gradient-to-b from-white/[0.03] to-black/60 shadow-[0_16px_40px_rgba(0,0,0,0.5)] backdrop-blur-2xl">
@@ -35,7 +39,7 @@ export const Leaderboard: React.FC<LeaderboardProps> = memo(function Leaderboard
               Fastest Laps
             </h3>
             <p className="text-[11px] font-mono text-zinc-400">
-              {drivers.length} Drivers Qualified
+              {classifiedCount} Drivers Classified
             </p>
           </div>
         </div>
@@ -43,9 +47,9 @@ export const Leaderboard: React.FC<LeaderboardProps> = memo(function Leaderboard
 
       {/* Driver List */}
       <div className="flex-1 overflow-y-auto p-3 space-y-1.5 custom-scrollbar">
-        {drivers.map((driver, index) => {
+        {standings.map(({ driver, position, classified }) => {
           const isSelected = selectedDriver?.driver_number === driver.driver_number;
-          const isPole = index === 0;
+          const isPole = position === 1;
           const lapTime = driverLaps.get(driver.driver_number);
           const headshotUrl = cleanHeadshotUrl(driver.headshot_url, driver.driver_number);
           const fullName = formatDriverName(driver.full_name, driver.broadcast_name);
@@ -80,11 +84,11 @@ export const Leaderboard: React.FC<LeaderboardProps> = memo(function Leaderboard
               />
 
               <div className="flex items-center gap-3 pl-1 min-w-0">
-                {/* Position (based on lap time ranking, not quali position) */}
+                {/* Position: real classification, "—" when the driver has none */}
                 <span className={`w-9 shrink-0 text-center font-mono text-sm font-bold ${
                   isPole ? 'text-yellow-400' : 'text-zinc-300'
                 }`}>
-                  P{index + 1}
+                  {formatPosition(position)}
                 </span>
 
                 {/* Driver Headshot */}
@@ -129,7 +133,7 @@ export const Leaderboard: React.FC<LeaderboardProps> = memo(function Leaderboard
                     </span>
                   </div>
                   <span className="text-[10px] font-medium text-zinc-400 truncate block leading-tight mt-0.5">
-                    {driver.team_name}
+                    {driver.team_name === 'Unknown' ? 'Team unknown' : driver.team_name}
                   </span>
                 </div>
               </div>
@@ -147,6 +151,8 @@ export const Leaderboard: React.FC<LeaderboardProps> = memo(function Leaderboard
                       {rowTime}
                     </span>
                   )
+                ) : !classified ? (
+                  <span className="text-[11px] font-mono text-zinc-400 px-1.5">No time</span>
                 ) : (
                   <ChevronRight
                     size={14}

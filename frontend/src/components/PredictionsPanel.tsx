@@ -1092,11 +1092,14 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
     let cancelled = false;
     (async () => {
       try {
-        const [sessions, qualifying] = await Promise.all([
+        const [allRaces, allQualifying] = await Promise.all([
           fetchSessions(year, 'Race'),
           fetchSessions(year, 'Qualifying'),
         ]);
         if (cancelled) return;
+        // Cancelled weekends have no race to predict: never offer them
+        const sessions = allRaces.filter((s) => s.is_cancelled !== true);
+        const qualifying = allQualifying.filter((s) => s.is_cancelled !== true);
         const qualiDone = new Set(
           qualifying
             .filter((q) => q.date_start < now)
@@ -1192,7 +1195,8 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
         <div className="relative flex items-center bg-white/[0.04] px-3 py-2 rounded-xl border border-white/[0.08]">
           <Trophy size={14} className="text-yellow-400 mr-2 shrink-0" />
           <select
-            className="bg-transparent text-sm font-bold text-white focus:outline-none cursor-pointer pr-3"
+            aria-label="Grand Prix"
+            className="bg-transparent text-sm font-bold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400 rounded cursor-pointer pr-3"
             value={selected?.session_key ?? ''}
             onChange={(e) => {
               const found = raceSessions.find((s) => s.session_key === Number(e.target.value));
@@ -1289,9 +1293,12 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
 
       {/* Error banner */}
       {error && (
-        <div className="shrink-0 px-4 py-2.5 rounded-xl bg-red-950/70 border border-red-500/50 text-red-200 text-xs flex items-center gap-2">
+        <div role="alert" className="shrink-0 px-4 py-2.5 rounded-xl bg-red-950/70 border border-red-500/50 text-red-200 text-xs flex items-center gap-2">
           <AlertTriangle size={14} className="shrink-0" />
-          {error}
+          <span className="min-w-0 break-words">
+            {selected && !loading ? `${selected.country_name} (${selected.circuit_short_name}): ` : ''}
+            {error}
+          </span>
         </div>
       )}
 

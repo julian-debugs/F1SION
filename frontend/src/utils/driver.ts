@@ -245,3 +245,66 @@ export function formatDriverName(fullName?: string, broadcastName?: string): str
   return broadcastName ?? '';
 }
 
+
+/**
+ * Driver as returned by the drivers endpoint. `no_classification` is an
+ * optional flag from the backend (no classified result/time); declared
+ * structurally here so this works before/after the shared type gains it.
+ */
+type ClassifiableDriver = {
+  driver_number: number;
+  position?: number | null;
+  no_classification?: boolean | null;
+};
+
+export interface StandingRow<T extends ClassifiableDriver> {
+  driver: T;
+  /** Fastest lap in seconds; undefined when the driver set no time */
+  lapTime?: number;
+  /** False when the driver has no classification/time ("No time") */
+  classified: boolean;
+  /** Real position from the API; null when none exists (never invented) */
+  position: number | null;
+}
+
+/**
+ * Orders drivers for the qualifying tower. The backend `no_classification`
+ * flag is authoritative when present; otherwise a driver is classified when
+ * they have a lap time (or, with no lap data at all, an API position).
+ * Classified drivers come first by API position (missing last), then lap
+ * time; unclassified drivers follow. Positions are only ever the API value.
+ */
+export function buildStandings<T extends ClassifiableDriver>(
+  drivers: T[],
+  lapTimes: Map<number, number>,
+): StandingRow<T>[] {
+  const anyTimes = lapTimes.size > 0;
+  const rows = drivers.map((driver): StandingRow<T> => {
+    const lapTime = lapTimes.get(driver.driver_number);
+    const position = driver.position ?? null;
+    const classified =
+      typeof driver.no_classification === 'boolean'
+        ? !driver.no_classification
+        : lapTime !== undefined || (!anyTimes && position !== null);
+    return { driver, lapTime, classified, position: classified ? position : null };
+  });
+  return rows.sort((a, b) => {
+    if (a.classified !== b.classified) return a.classified ? -1 : 1;
+    if (a.classified) {
+      if (a.position !== b.position) {
+        if (a.position === null) return 1;
+        if (b.position === null) return -1;
+        return a.position - b.position;
+      }
+      if (a.lapTime !== undefined && b.lapTime !== undefined && a.lapTime !== b.lapTime) {
+        return a.lapTime - b.lapTime;
+      }
+    }
+    return a.driver.driver_number - b.driver.driver_number;
+  });
+}
+
+/** "P3" for a classified driver, "—" for none (never a fake number). */
+export function formatPosition(position: number | null): string {
+  return position === null ? '—' : `P${position}`;
+}

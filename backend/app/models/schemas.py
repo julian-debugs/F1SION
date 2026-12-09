@@ -31,6 +31,9 @@ class SessionResponse(BaseModel):
     date_start: str = Field(..., description="ISO 8601 start timestamp")
     date_end: str = Field(..., description="ISO 8601 end timestamp")
     gmt_offset: Optional[str] = Field(None, description="Local GMT offset")
+    is_cancelled: Optional[bool] = Field(
+        None, description="True when OpenF1 marks the session as cancelled (no data exists)"
+    )
 
 
 class DriverResponse(BaseModel):
@@ -44,6 +47,13 @@ class DriverResponse(BaseModel):
     headshot_url: Optional[str] = Field(None, description="Official driver portrait URL")
     country_code: Optional[str] = Field(None, description="Country code (e.g. NLD, GBR)")
     position: Optional[int] = Field(None, description="Qualifying or race position")
+    no_classification: Optional[bool] = Field(
+        None,
+        description=(
+            "True when the driver has no classified result or no timed lap "
+            "(no result row, null position, DNS, or no qualifying time); never a fake position"
+        ),
+    )
 
 
 class TrackPoint(BaseModel):
