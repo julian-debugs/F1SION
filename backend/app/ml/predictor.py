@@ -52,6 +52,7 @@ CHAOS_MAX = 2.4
 BASE_DNF_RATE = 0.08
 
 MONTE_CARLO_RUNS = 4000
+MONTE_CARLO_SEED = 4426  # fixed seed -> deterministic responses
 
 
 def _ranks(values: dict[int, float]) -> dict[int, float]:
@@ -65,13 +66,19 @@ def _ranks(values: dict[int, float]) -> dict[int, float]:
 
 def baseline_scores(
     drivers: list[dict[str, Any]], rain: bool
-) -> tuple[dict[int, float], dict[int, list[str]]]:
+) -> tuple[dict[int, float], dict[int, list[str]], dict[int, list[dict[str, Any]]]]:
     """Computes the weighted pace-index and human-readable top factors.
 
     Returns:
-        (scores, factors) where scores maps driver_number -> pace index in
-        [0, 1] (lower = better) and factors maps driver_number -> list of
-        short explanation strings ordered by influence.
+        (scores, factors, composition) where scores maps driver_number ->
+        pace index in [0, 1] (lower = better), factors maps driver_number
+        -> list of short explanation strings ordered by influence, and
+        composition maps driver_number -> one structured entry per model
+        feature (ordered by absolute influence): feature key, label, the
+        weight used, the normalised rank in [0, 1] (None when the feature
+        was missing), the signed contribution relative to the midfield
+        baseline of 0.5, and an ``available`` flag. Missing features are
+        included with available=False — their weight was redistributed.
     """
     weights = RAIN_WEIGHTS if rain else BASELINE_WEIGHTS
     labels = {
@@ -96,28 +103,53 @@ def baseline_scores(
     n_drivers = len(drivers) or 1
     scores: dict[int, float] = {}
     factors: dict[int, list[str]] = {}
+    composition: dict[int, list[dict[str, Any]]] = {}
     for d in drivers:
         n = d["driver_number"]
         total_weight = 0.0
         weighted_sum = 0.0
         contributions: list[tuple[float, str]] = []
+        entries: list[dict[str, Any]] = []
         for feature, weight in weights.items():
             if n not in rank_maps[feature]:
+                entries.append(
+                    {
+                        "feature": feature,
+                        "label": labels[feature],
+                        "weight": weight,
+                        "rank": None,
+                        "contribution": None,
+                        "available": False,
+                    }
+                )
                 continue  # missing feature -> weights redistribute
             rank = rank_maps[feature][n]
             weighted_sum += weight * rank
             total_weight += weight
             # Contribution relative to a mid-field baseline (0.5).
-            contributions.append((weight * (0.5 - rank), labels[feature]))
+            gain = weight * (0.5 - rank)
+            contributions.append((gain, labels[feature]))
+            entries.append(
+                {
+                    "feature": feature,
+                    "label": labels[feature],
+                    "weight": weight,
+                    "rank": rank,
+                    "contribution": gain,
+                    "available": True,
+                }
+            )
         scores[n] = weighted_sum / total_weight if total_weight else 1.0
         contributions.sort(key=lambda c: -abs(c[0]))
         factors[n] = [
             f"{'+' if gain > 0.02 else ('-' if gain < -0.02 else '±')} {label}"
             for gain, label in contributions[:3]
         ]
+        entries.sort(key=lambda e: (not e["available"], -abs(e["contribution"] or 0.0)))
+        composition[n] = entries
         if len(factors[n]) < len(weights) and n not in raw_values.get("track_avg_finish", {}):
             factors[n].append("~ no track history at this circuit")
-    return scores, factors
+    return scores, factors, composition
 
 
 # ---------------------------------------------------------------------------
@@ -204,24 +236,41 @@ def ml_scores(
         return {}, False
 
 
+def _percentile(sorted_values: list[int], q: float) -> Optional[float]:
+    """Linear-interpolated percentile of an ascending list, or None if empty."""
+    if not sorted_values:
+        return None
+    if len(sorted_values) == 1:
+        return float(sorted_values[0])
+    idx = (q / 100.0) * (len(sorted_values) - 1)
+    lo = int(idx)
+    hi = min(lo + 1, len(sorted_values) - 1)
+    frac = idx - lo
+    return sorted_values[lo] + (sorted_values[hi] - sorted_values[lo]) * frac
+
+
 def monte_carlo(
     expected_positions: dict[int, float],
     rain: bool,
     runs: int = MONTE_CARLO_RUNS,
     dnf_rates: Optional[dict[int, float]] = None,
-) -> dict[int, dict[str, float]]:
+) -> dict[int, dict[str, Any]]:
     """Samples finishing orders around the expected position of each driver.
 
     DNFs remove a driver from the positional competition (they still get
-    ordered among the DNF tail). Aggregates P(win), P(podium), P(points)
-    and expected championship points per driver.
+    ordered among the DNF tail). Aggregates P(win), P(podium), P(points),
+    expected championship points per driver, plus the full simulated
+    finish-position distribution (P1–P20 histogram, P10/P25/P50/P75/P90
+    percentiles of the classified result and the realised DNF share) for
+    the transparency views.
     """
-    rng = random.Random(4426)  # fixed seed -> deterministic responses
+    rng = random.Random(MONTE_CARLO_SEED)  # fixed seed -> deterministic responses
     sigma = RAIN_SIGMA if rain else BASE_SIGMA
     dnf_rates = dnf_rates or {}
 
     counts: dict[int, list[float]] = {n: [0.0, 0.0, 0.0, 0.0] for n in expected_positions}
     point_tally: dict[int, float] = {n: 0.0 for n in expected_positions}
+    finish_positions: dict[int, list[int]] = {n: [] for n in expected_positions}
     driver_numbers = list(expected_positions)
 
     for _ in range(runs):
@@ -240,6 +289,7 @@ def monte_carlo(
             finish = sampled[n]
             if finish > 999:  # DNF
                 continue
+            finish_positions[n].append(pos)
             if pos == 1:
                 counts[n][0] += 1
             if pos <= 3:
@@ -248,13 +298,23 @@ def monte_carlo(
                 counts[n][2] += 1
                 point_tally[n] += _points_for(pos)
 
-    result: dict[int, dict[str, float]] = {}
+    result: dict[int, dict[str, Any]] = {}
     for n, (wins, podiums, points_top10, _) in counts.items():
+        finishes = sorted(finish_positions[n])
         result[n] = {
             "p_win": wins / runs,
             "p_podium": podiums / runs,
             "p_points": points_top10 / runs,
             "expected_points": point_tally[n] / runs,
+            "p_dnf": 1.0 - len(finishes) / runs,
+            "position_histogram": [finishes.count(p) / runs for p in range(1, 21)],
+            "position_percentiles": {
+                "p10": _percentile(finishes, 10),
+                "p25": _percentile(finishes, 25),
+                "p50": _percentile(finishes, 50),
+                "p75": _percentile(finishes, 75),
+                "p90": _percentile(finishes, 90),
+            },
         }
     return result
 
@@ -279,17 +339,23 @@ async def predict_race(features: dict[str, Any]) -> dict[str, Any]:
         d for d in features["drivers"] if d.get("driver_number") is not None
     ]
     rain = bool(features["context"].get("rain"))
+    weights_active = RAIN_WEIGHTS if rain else BASELINE_WEIGHTS
 
-    base_scores, factors = baseline_scores(drivers, rain)
+    base_scores, factors, composition = baseline_scores(drivers, rain)
 
     bundle = load_model()
     ml_used = False
-    expected_positions = {n: 1.0 + s * (len(drivers) - 1) for n, s in base_scores.items()}
+    raw_baseline_positions = {
+        n: 1.0 + s * (len(drivers) - 1) for n, s in base_scores.items()
+    }
+    expected_positions = dict(raw_baseline_positions)
+    ml_positions: dict[int, float] = {}
 
     if bundle:
         ml, usable = ml_scores(bundle, drivers, rain)
         if usable:
             ml_used = True
+            ml_positions = {n: float(ml[n]) for n in expected_positions}
             # Blend the learned estimate with the baseline (70/30) for
             # robustness on brand-new weekends with sparse features.
             for n in expected_positions:
@@ -299,7 +365,9 @@ async def predict_race(features: dict[str, Any]) -> dict[str, Any]:
     # toward the fleet baseline (races are few — one DNS/DNF must not imply
     # a 33% failure probability) and clamped to a sane band.
     dnf_rates: dict[int, float] = {}
+    dnf_detail: dict[int, dict[str, Any]] = {}
     for d in drivers:
+        n = d["driver_number"]
         rate = d.get("dnf_rate")
         races = d.get("dnf_races") or 0
         if isinstance(rate, (int, float)) and rate is not None and races:
@@ -307,9 +375,23 @@ async def predict_race(features: dict[str, Any]) -> dict[str, Any]:
             smoothed = (float(rate) * races + BASE_DNF_RATE * prior_weight) / (
                 races + prior_weight
             )
-            dnf_rates[d["driver_number"]] = min(max(smoothed, 0.03), 0.35)
+            clamped = not (0.03 <= smoothed <= 0.35)
+            smoothed = min(max(smoothed, 0.03), 0.35)
+            dnf_rates[n] = smoothed
+            dnf_detail[n] = {
+                "raw_rate": float(rate),
+                "races": races,
+                "smoothed": smoothed,
+                "clamped": clamped,
+            }
         else:
-            dnf_rates[d["driver_number"]] = BASE_DNF_RATE
+            dnf_rates[n] = BASE_DNF_RATE
+            dnf_detail[n] = {
+                "raw_rate": None,
+                "races": races,
+                "smoothed": BASE_DNF_RATE,
+                "clamped": False,
+            }
     sim = monte_carlo(expected_positions, rain, dnf_rates=dnf_rates)
 
     predictions = []
@@ -326,11 +408,37 @@ async def predict_race(features: dict[str, Any]) -> dict[str, Any]:
                 "expected_points": stats.get("expected_points", 0.0),
                 "top_factors": factors.get(n, []),
                 "dnf_risk": dnf_rates.get(n, BASE_DNF_RATE),
+                "explanation": {
+                    "basis": "blend" if ml_used else "baseline",
+                    "score": base_scores.get(n),
+                    "raw_baseline_position": raw_baseline_positions.get(n),
+                    "ml_position": ml_positions.get(n) if ml_used else None,
+                    "score_composition": composition.get(n, []),
+                    "dnf": dnf_detail.get(n, {}),
+                    "sim": {
+                        "p_dnf": stats.get("p_dnf", 0.0),
+                        "histogram": stats.get("position_histogram", []),
+                        "percentiles": stats.get("position_percentiles", {}),
+                    },
+                },
             }
         )
 
     source = "xgboost + baseline blend" if ml_used else "deterministic baseline"
+    engine = {
+        "model_source": source,
+        "ml_used": ml_used,
+        "blend": {"ml": 0.7, "baseline": 0.3} if ml_used else None,
+        "mode": "rain" if rain else "dry",
+        "weights": weights_active,
+        "sigma": RAIN_SIGMA if rain else BASE_SIGMA,
+        "chaos": {"min": CHAOS_MIN, "max": CHAOS_MAX},
+        "mc_runs": MONTE_CARLO_RUNS,
+        "seed": MONTE_CARLO_SEED,
+        "dnf_base_rate": BASE_DNF_RATE,
+        "dnf_shrink_prior": 10.0,
+    }
     return {
-        "context": {**features["context"], "model_source": source},
+        "context": {**features["context"], "model_source": source, "engine": engine},
         "predictions": predictions,
     }

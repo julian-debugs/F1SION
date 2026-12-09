@@ -124,6 +124,18 @@ class PredictionContext(BaseModel):
     air_temp: Optional[float] = Field(None, description="Mean air temperature (°C)")
     track_temp: Optional[float] = Field(None, description="Mean track temperature (°C)")
     model_source: str = Field(..., description="Prediction engine used (ML blend or baseline)")
+    weather_samples: Optional[int] = Field(
+        None,
+        description="Total OpenF1 weather samples aggregated across the weekend sessions",
+    )
+    engine: Optional[dict] = Field(
+        None,
+        description=(
+            "Transparency trace of the prediction engine: model source, "
+            "blend weights, active feature weights (dry/rain), noise sigma, "
+            "chaos range, Monte-Carlo run count and seed."
+        ),
+    )
 
 
 class RacePredictionResponse(BaseModel):
@@ -134,6 +146,8 @@ class RacePredictionResponse(BaseModel):
         description=(
             "Drivers ordered by expected finish. Each entry carries the "
             "identity fields of DriverResponse plus predicted_position, "
-            "p_win, p_podium, p_points, expected_points and top_factors."
+            "p_win, p_podium, p_points, expected_points, top_factors and "
+            "an explanation block (structured feature contributions, DNF "
+            "shrinkage detail and the simulated finish-position distribution)."
         ),
     )

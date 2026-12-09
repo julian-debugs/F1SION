@@ -80,11 +80,12 @@ def _best_lap_by_driver(laps: list[dict[str, Any]]) -> dict[int, float]:
     return best
 
 
-def _long_run_pace(laps: list[dict[str, Any]]) -> dict[int, float]:
+def _long_run_pace(laps: list[dict[str, Any]]) -> dict[int, tuple[float, int]]:
     """Median 'race-simulation' lap time per driver (practice only).
 
     Keeps laps from lap 3 onward, excludes slow outliers relative to the
-    driver's own practice best, and returns the median lap time.
+    driver's own practice best, and returns the median lap time plus the
+    number of laps the estimate is based on (for the transparency views).
     """
     best = _best_lap_by_driver(laps)
     runs: dict[int, list[float]] = {}
@@ -102,7 +103,7 @@ def _long_run_pace(laps: list[dict[str, Any]]) -> dict[int, float]:
             continue
         runs.setdefault(n, []).append(float(t))
     return {
-        n: statistics.median(times)
+        n: (statistics.median(times), len(times))
         for n, times in runs.items()
         if len(times) >= 3
     }
@@ -145,7 +146,7 @@ async def build_weekend_features(
                 team_colour, headshot_url,
                 grid_position, quali_delta, practice_delta, long_run_delta,
                 track_avg_finish, track_avg_grid, track_best, track_races,
-                form_avg_finish, dnf_rate,
+                form_avg_finish, dnf_rate, data_quality,
             }, ...]
         }
     """
@@ -163,6 +164,9 @@ async def build_weekend_features(
     quali_delta: dict[int, float] = {}
     practice_delta: dict[int, float] = {}
     long_run_delta: dict[int, float] = {}
+    quali_lap_counts: dict[int, int] = {}
+    practice_lap_counts: dict[int, int] = {}
+    long_run_lap_counts: dict[int, int] = {}
     rain_flags: list[bool] = []
     air_temps: list[float] = []
     track_temps: list[float] = []
@@ -171,19 +175,29 @@ async def build_weekend_features(
     if quali_session:
         quali_laps = await client.get_laps(quali_session["session_key"])
         quali_delta = _deltas(_best_lap_by_driver(quali_laps))
+        for lap in quali_laps:
+            n = lap.get("driver_number")
+            if n and lap.get("lap_duration"):
+                quali_lap_counts[n] = quali_lap_counts.get(n, 0) + 1
 
     for _, session in sorted((weekend.get("practice") or {}).items()):
         laps = await client.get_laps(session["session_key"])
         for n, delta in _deltas(_best_lap_by_driver(laps)).items():
             practice_delta[n] = min(practice_delta.get(n, float("inf")), delta)
+        for lap in laps:
+            n = lap.get("driver_number")
+            if n and lap.get("lap_duration"):
+                practice_lap_counts[n] = practice_lap_counts.get(n, 0) + 1
         runs = _long_run_pace(laps)
-        session_min = min(runs.values(), default=None)
+        session_min = min((t for t, _ in runs.values()), default=None)
         if session_min:
-            for n, t in runs.items():
+            for n, (t, lap_count) in runs.items():
                 d = t - session_min
                 long_run_delta[n] = min(long_run_delta.get(n, float("inf")), d)
+                long_run_lap_counts[n] = max(long_run_lap_counts.get(n, 0), lap_count)
 
     # --- Weather context -------------------------------------------------
+    weather_sample_count = 0
     for session in [weekend.get("race"), quali_session, *weekend.get("practice", {}).values()]:
         if not session:
             continue
@@ -191,6 +205,7 @@ async def build_weekend_features(
             weather = await client.get_weather(session["session_key"])
         except Exception:
             weather = []
+        weather_sample_count += len(weather)
         summary = _weather_summary(weather)
         rain_flags.append(summary["rain"])
         if summary.get("air_temp") is not None:
@@ -301,6 +316,11 @@ async def build_weekend_features(
                 "form_avg_finish": round(statistics.mean(recent), 2) if recent else None,
                 "dnf_rate": (dnfs / races_run) if races_run else None,
                 "dnf_races": races_run,
+                "data_quality": {
+                    "quali_laps": quali_lap_counts.get(n, 0),
+                    "practice_laps": practice_lap_counts.get(n, 0),
+                    "longrun_laps": long_run_lap_counts.get(n, 0),
+                },
             }
         )
 
@@ -312,5 +332,6 @@ async def build_weekend_features(
         "rain": any(rain_flags),
         "air_temp": round(statistics.mean(air_temps), 1) if air_temps else None,
         "track_temp": round(statistics.mean(track_temps), 1) if track_temps else None,
+        "weather_samples": weather_sample_count,
     }
     return {"context": context, "drivers": drivers}
