@@ -86,7 +86,7 @@ def test_monte_carlo_aggregate_sums(mc):
 def test_monte_carlo_histogram_sums_to_one_minus_dnf(mc):
     for r in mc.values():
         h = r["position_histogram"]
-        assert len(h) == 20
+        assert len(h) == len(EXPECTED)
         assert math.isclose(sum(h), 1.0 - r["p_dnf"], abs_tol=1e-9)
         assert all(x >= 0 for x in h)
 
@@ -110,3 +110,12 @@ def test_monte_carlo_custom_dnf_rate_all_dnf():
         assert r["p_dnf"] == 1.0
         assert r["position_percentiles"]["p50"] is None
         assert sum(r["position_histogram"]) == 0.0
+
+
+def test_monte_carlo_histogram_sized_to_field_larger_than_20():
+    field = {n: float(n) for n in range(1, 23)}  # 22-car grid (2026+)
+    res = monte_carlo(field, rain=False, runs=500, dnf_rates={n: 0.1 for n in field})
+    for r in res.values():
+        assert len(r["position_histogram"]) == 22
+        assert sum(r["position_histogram"]) == pytest.approx(1.0 - r["p_dnf"], abs=1e-9)
+    assert any(r["position_histogram"][21] > 0 for r in res.values())  # P22 is represented

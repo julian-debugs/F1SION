@@ -1,157 +1,141 @@
-"""Trains the F1SION race-result model and saves the artifact.
+"""Trains the production F1SION race model -- only if the evaluation ships it.
 
-Builds one training row per (Grand Prix weekend, driver) using the exact
-same feature pipeline as inference (``app.ml.features``), with the
-official race finishing position as the regression target, then trains a
-gradient-boosted regressor and pickles the bundle next to the predictor.
+Workflow (see ``scripts/evaluate_model.py``)::
 
-Usage::
+    cd backend && .venv/bin/python scripts/ml_dataset.py      # collect (network, cached)
+    cd backend && .venv/bin/python scripts/evaluate_model.py  # time-ordered CV + verdict
+    cd backend && .venv/bin/python scripts/train_model.py     # final artifact if verdict == ship
 
-    cd backend && python scripts/train_model.py [--years 2023 2024 2025]
+The final model is trained on every complete season in the evaluation
+report, with exactly the feature set and hyper-parameters the evaluation
+selected (``headline.final_model``; never re-selected here), imputation
+medians computed from the
+training rows and stored in the bundle, a fixed seed, and the CV report,
+seasons, feature list, versions and data fetch dates embedded.
 
-The artifact is optional at inference time: without it the API serves
-the deterministic baseline automatically.
+Without a ``ship`` verdict no artifact is written and the API keeps serving
+the deterministic baseline. The pickle at ``app/ml/artifacts/race_model.pkl``
+is a local, self-generated file (gitignored); it is only ever loaded from
+there by ``predictor.load_model``.
 """
 
 from __future__ import annotations
 
 import argparse
-import asyncio
+import json
+import os
 import pickle
 import sys
+import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from app.data.openf1 import OpenF1Client  # noqa: E402
-from app.ml.features import build_weekend_features, is_grand_prix_race  # noqa: E402
+from app.ml.features import FEATURE_SCHEMA_VERSION  # noqa: E402
 from app.ml.predictor import ARTIFACT_PATH, ML_FEATURES  # noqa: E402
+from ml_dataset import load_dataset, select_grand_prix_races  # noqa: E402,F401  (re-exported)
+
+REPORT_PATH = ARTIFACT_PATH.parent / "eval_report.json"
 
 
-def select_grand_prix_races(sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Grand Prix race sessions to train on, one per meeting, in date order.
+def refusal_reason(
+    report: dict[str, Any],
+    data: Optional[list[dict[str, Any]]],
+    artifact_exists: bool,
+) -> Optional[str]:
+    """Why the final model must NOT be trained, or None when it may.
 
-    Selects by ``session_name`` (``is_grand_prix_race``), not ``session_type``:
-    OpenF1 types Sprints as ``"Race"`` too and they would otherwise displace
-    the Sunday Grand Prix. Cancelled races are dropped, and only the first
-    ``"Race"`` row per ``meeting_key`` is kept as a duplicate safeguard.
+    Checks the verdict, the candidate feature list, the feature schema
+    version (dataset vs report vs running code) and that the dataset was not
+    re-collected after the evaluation (``fetched_at``). ``data`` may be None
+    for the checks that do not need it.
     """
-    race_sessions = [
-        s for s in sessions if is_grand_prix_race(s) and not s.get("is_cancelled")
-    ]
-    race_sessions.sort(key=lambda s: s.get("date_start") or "")
-    selected: list[dict[str, Any]] = []
-    seen_meetings: set[Any] = set()
-    for race in race_sessions:
-        meeting = race.get("meeting_key")
-        if meeting in seen_meetings:
-            continue
-        seen_meetings.add(meeting)
-        selected.append(race)
-    return selected
+    if report.get("candidate_features") != ML_FEATURES:
+        return "evaluation report was produced for a different feature list; re-run the evaluation"
+    if report.get("feature_schema_version") != FEATURE_SCHEMA_VERSION:
+        return (
+            f"report feature_schema_version {report.get('feature_schema_version')!r} != code "
+            f"{FEATURE_SCHEMA_VERSION}; re-collect and re-evaluate"
+        )
+    if not report.get("verdict", {}).get("ship"):
+        if artifact_exists:
+            return (
+                f"verdict is DO NOT SHIP but {ARTIFACT_PATH} exists - remove it so the served "
+                "model matches the verdict"
+            )
+        return "evaluation verdict is DO NOT SHIP - no artifact written; the API keeps serving the baseline"
+    if data is not None:
+        versions = {s.get("feature_schema_version") for s in data}
+        if versions != {FEATURE_SCHEMA_VERSION}:
+            return f"dataset feature_schema_version {sorted(map(str, versions))} != code {FEATURE_SCHEMA_VERSION}"
+        fetched = {str(s["season"]): s["fetched_at"] for s in data}
+        if fetched != report.get("data_fetched_at"):
+            return "dataset was re-collected after the evaluation (fetched_at differs); re-run the evaluation"
+    return None
 
 
-async def build_dataset(years: list[int]) -> tuple[list[list[float]], list[float], list[dict]]:
-    """Collects feature rows and targets for every race in ``years``."""
-    client = OpenF1Client(cache_enabled=True)
-    rows: list[list[float]] = []
-    targets: list[float] = []
-    meta: list[dict] = []
-
-    for year in years:
-        sessions = await client.get_sessions(year=year)
-        for race in select_grand_prix_races(sessions):
-            try:
-                bundle = await build_weekend_features(client, race)
-                results = await client.get_results(race["session_key"])
-            except Exception as exc:
-                print(f"  ! skipping {race.get('circuit_short_name')} {year}: {exc}")
-                continue
-
-            position_by_number = {
-                r.get("driver_number"): r.get("position")
-                for r in results
-                if r.get("position")
-            }
-
-            for d in bundle["drivers"]:
-                target = position_by_number.get(d["driver_number"])
-                if target is None:
-                    continue  # DNF / driver without classified result
-                rows.append([
-                    float(d.get(f) if d.get(f) is not None else _median_fill(f))
-                    if f != "rain"
-                    else (1.0 if bundle["context"].get("rain") else 0.0)
-                    for f in ML_FEATURES
-                ])
-                targets.append(float(target))
-                meta.append({
-                    "year": year,
-                    "circuit": race.get("circuit_short_name"),
-                    "driver": d.get("name_acronym"),
-                })
-            print(f"  ✓ {year} {race.get('circuit_short_name')} — rows: {len(rows)}")
-
-    return rows, targets, meta
-
-
-def _median_fill(feature: str) -> float:
-    """Neutral fill matching the inference-time imputation."""
-    fills = {
-        "grid_position": 12.0,
-        "quali_delta": 0.6,
-        "practice_delta": 0.8,
-        "long_run_delta": 0.7,
-        "track_races": 0.0,
-        "track_avg_finish": 11.0,
-        "track_best": 9.0,
-        "form_avg_finish": 11.0,
-    }
-    return fills.get(feature, 11.0)
+def write_artifact_atomically(bundle: dict[str, Any], path: Path) -> None:
+    """Pickle to a temp file in the same directory, then os.replace (atomic)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            pickle.dump(bundle, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def main() -> None:
-    # Heavy ML imports are deferred so the module (and its pure helpers) can be
-    # imported without the XGBoost native library (e.g. in tests).
-    from sklearn.metrics import mean_absolute_error
-    from xgboost import XGBRegressor
+    # Heavy ML imports deferred so this module imports without XGBoost.
+    from app.ml.training import fit_bundle, race_examples
 
-    parser = argparse.ArgumentParser(description="Train the F1SION race predictor")
-    parser.add_argument(
-        "--years", type=int, nargs="+", default=[2023, 2024, 2025],
-        help="Seasons to train on (default: 2023 2024 2025)",
+    parser = argparse.ArgumentParser(description="Train the F1SION race model (gated by eval verdict)")
+    parser.parse_args()
+
+    if not REPORT_PATH.exists():
+        sys.exit(f"No evaluation report at {REPORT_PATH}; run scripts/evaluate_model.py first.")
+    report = json.loads(REPORT_PATH.read_text())
+    reason = refusal_reason(report, None, ARTIFACT_PATH.exists())
+    if reason:
+        sys.exit(f"Refusing to train: {reason}. See {REPORT_PATH}")
+
+    seasons = report["seasons"]
+    data = load_dataset(seasons)
+    reason = refusal_reason(report, data, ARTIFACT_PATH.exists())
+    if reason:
+        sys.exit(f"Refusing to train: {reason}.")
+    fetched = {str(s["season"]): s["fetched_at"] for s in data}
+
+    # Exactly the feature set and params the evaluation selected (no re-selection).
+    final = report["headline"]["final_model"]
+    races = [r for s in data for r in s["races"]]
+    n_rows = sum(len(race_examples(r)) for r in races)
+    print(f"Training final model on {n_rows} rows from {seasons}: {final['feature_set']} {final['params']}")
+    bundle = fit_bundle(races, final["params"], final["features"])
+    bundle.update(
+        {
+            "trained_at": datetime.now(timezone.utc).isoformat(),
+            "seasons": seasons,
+            "n_rows": n_rows,
+            "n_races": len(races),
+            "data_fetched_at": fetched,
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "selection": final,
+            "cv_report": {
+                "ship_criterion": report["ship_criterion"],
+                "headline": {k: v for k, v in report["headline"].items() if k != "final_model"},
+                "generated_at": report["generated_at"],
+            },
+        }
     )
-    args = parser.parse_args()
-
-    print(f"Building dataset for seasons {args.years} (cached OpenF1 data)...")
-    rows, targets, meta = asyncio.run(build_dataset(args.years))
-    if not rows:
-        print("No training data collected — aborting.")
-        return
-
-    print(f"Training XGBoost on {len(rows)} rows ...")
-    model = XGBRegressor(
-        n_estimators=400,
-        max_depth=4,
-        learning_rate=0.05,
-        subsample=0.9,
-        colsample_bytree=0.9,
-        objective="reg:squarederror",
-        eval_metric="mae",
-    )
-    model.fit(rows, targets, verbose=False)
-
-    preds = model.predict(rows)
-    mae = mean_absolute_error(targets, preds)
-    print(f"In-sample MAE: {mae:.2f} positions over {len(rows)} driver-races")
-
-    ARTIFACT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(ARTIFACT_PATH, "wb") as f:
-        pickle.dump(
-            {"model": model, "feature_names": ML_FEATURES, "mae": mae, "meta": meta[-5:]},
-            f,
-        )
+    write_artifact_atomically(bundle, ARTIFACT_PATH)
     print(f"Artifact saved: {ARTIFACT_PATH}")
 
 

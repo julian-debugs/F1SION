@@ -58,3 +58,7 @@ frontend/build/
 .env.local
 
 .run/
+
+# Locally trained model artifacts + evaluation reports (self-generated, never committed)
+backend/app/ml/artifacts/*.pkl
+backend/app/ml/artifacts/*.json
