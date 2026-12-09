@@ -40,6 +40,7 @@ run_dev.sh / stop.sh          dev runner and stopper; PID file .run/f1sion.pid
 - **FastF1 is not used at runtime** — only in `scripts/explore_f1.py`. The app depends on OpenF1 alone.
 - **ML artifact is optional and local**: `backend/app/ml/artifacts/race_model.pkl` is written only by `scripts/train_model.py`, and only after `eval_report.json` has verdict `ship`. Both files are gitignored. Without the pickle `/api/predictions/race` serves the deterministic baseline (`engine.ml_used = false`); with it, the 70/30 XGBoost blend. Only ever load the pickle from that path. Methodology, metrics and limitations: `docs/ml-model.md`.
 - **Driver identity trap**: OpenF1 `driver_number` is not a stable identity across seasons (numbers are reassigned). Join across seasons on `name_acronym` (from `get_drivers` per session), never on `driver_number`.
+- **Provisional driver list trap**: OpenF1 publishes provisional driver lists for future sessions. Never trust a cached session-scoped response written before the session ended (+30 min); `OpenF1Client.cache_is_valid` and `_may_persist` in `backend/app/data/openf1.py` enforce this.
 - **Weather trap**: never use race-session weather for pre-race features. The Race's own weather is future information. Weather for features comes only from practice and Grand Prix Qualifying (`features.py`).
 - `MONTE_CARLO_SEED` is fixed on purpose (reproducible responses). Do not "fix" it.
 

@@ -22,6 +22,8 @@ export interface Session {
   date_start: string;
   date_end: string;
   gmt_offset?: string;
+  /** True when the session was cancelled (no data, no prediction possible) */
+  is_cancelled?: boolean;
 }
 
 export interface Driver {
@@ -34,6 +36,8 @@ export interface Driver {
   headshot_url?: string;
   country_code?: string;
   position?: number;
+  /** True when the driver has no classified result/time (position is then absent) */
+  no_classification?: boolean;
 }
 
 export interface TrackPoint {

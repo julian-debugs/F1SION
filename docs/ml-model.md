@@ -15,8 +15,20 @@ Numbers in this document come from `backend/app/ml/artifacts/eval_report.json`, 
 
 - **OpenF1 only.** The app and the ML pipeline read the OpenF1 REST API through `backend/app/data/openf1.py`. FastF1 is not used by the ML code.
 - The dataset collector (`scripts/ml_dataset.py`) stores one JSON file per season in `backend/cache/ml/races_{year}.json` (gitignored). Each file holds, per usable Grand Prix, the raw (un-imputed) feature bundle that the inference path builds, the official race `results`, and the qualifying classification (`quali_results`, used only by the serving stress test).
-- Collection is throttled: at least 2.2 s between uncached OpenF1 requests, back-off on HTTP 429/5xx. A season is not written if more than 5 client errors were swallowed by the feature pipeline (`MAX_SWALLOWED_ERRORS`). Coverage reports 0 swallowed errors for all four seasons.
-- A future or not-yet-run race, a race with no results, a feature-build failure, or a race without qualifying laps is skipped and recorded in `skipped` with a reason.
+- Collection is throttled: at least 2.2 s between uncached OpenF1 requests, back-off on HTTP 429/5xx. A season is not written if more than 5 client errors were swallowed by the feature pipeline (`MAX_SWALLOWED_ERRORS`), or if more than 2 races were skipped for a reason other than cancellation or "not yet run" (`MAX_UNEXPECTED_SKIPS`). Coverage reports 0 swallowed errors for all four seasons.
+- A future or not-yet-run race, a race with no results, a feature-build failure, or a race without qualifying laps is skipped and recorded in `skipped` with a reason. Cancelled races are recorded as skipped with reason `cancelled`.
+
+### 1.1 Data caching and provisional data
+
+Source: `backend/app/data/openf1.py` (`cache_is_valid`, `_may_persist`, `get`).
+
+- A session-scoped response (any endpoint keyed by `session_key`, such as `drivers`, `session_result`, `starting_grid`, `laps`, `weather`) is trusted only if it was stored at or after the session end plus 30 minutes. Earlier copies are stale: they are refetched and overwritten.
+- Responses requested before that point are returned to the caller but not written to disk.
+- OpenF1 publishes provisional driver lists for future sessions. A driver list cached before the session ended can therefore be wrong.
+- Incident: the Abu Dhabi 2026 qualifying driver list was frozen from a provisional entry list that showed #31, while the real roster had #51 (Haas). A result row therefore had no matching driver and was dropped, and an unclassified driver was shown as P22. The fix is in the cache layer, in the drivers endpoint (every result row is returned) and in the UI (no fabricated positions). The 2026 dataset was re-collected after the fix (497 rows with a target in 2026).
+- The sessions calendar of the current or future season has a 6 h TTL. A past season's calendar is permanent once stored after that season ended.
+- A session that is not in any cached calendar is stored but distrusted for 7 days.
+- Writes are atomic (temporary file, then replace), so a reader never sees a partial file.
 
 ## 2. Features
 
@@ -83,7 +95,7 @@ Source: `backend/app/ml/training.py` (`finishing_targets`, `race_examples`).
 - **DSQ** rows are **excluded entirely**. Disqualification is a stewards' decision unrelated to race pace.
 - Ties are broken by driver number.
 
-Coverage per season (`coverage.*`): rows with a target excluding DNS were 436, 474, 449 and 496 for 2023-2026 (1,855 in total). Of these, 48, 43, 44 and 81 were not classified. Excluded DNS rows were 3, 3, 4 and 9; excluded DSQ rows were 0, 2, 6 and 0.
+Coverage per season (`coverage.*`): rows with a target excluding DNS were 436, 474, 449 and 497 for 2023-2026 (1,856 in total). Of these, 48, 43, 44 and 81 were not classified. Excluded DNS rows were 3, 3, 4 and 9; excluded DSQ rows were 0, 2, 6 and 0.
 
 ## 4. Imputation
 
@@ -150,11 +162,13 @@ Source: `backend/scripts/evaluate_model.py`, `backend/app/ml/training.py`.
 
 ## 7. Results
 
-All figures from `eval_report.json`, generated 2026-12-09. Values come from its `headline`, `ship_criterion`, `coverage`, `loso_calibration`, `loso.*.selected` and `versions` blocks. Most are shown to 4 decimal places, Brier values to 5, as the report stores them. Versions: Python 3.12.6, XGBoost 3.4.1, scikit-learn 1.9.1, NumPy 2.5.4, pandas 2.3.3 (`versions`).
+All figures from `eval_report.json`, regenerated 2026-12-09 after the 2026 dataset was re-collected (2026 `data_fetched_at` 18:27 UTC; 2023-2025 18:02 UTC). Values come from its `headline`, `ship_criterion`, `coverage`, `loso_calibration`, `loso.*.selected` and `versions` blocks. Most are shown to 4 decimal places, Brier values to 5, as the report stores them. Versions: Python 3.12.6, XGBoost 3.4.1, scikit-learn 1.9.1, NumPy 2.5.4, pandas 2.3.3 (`versions`).
 
 ### 7.1 Verdict
 
 `headline.verdict = "ship"`. All five conditions in `headline.criterion_conditions` are true. The blend beat the baseline on both metrics in 3 of 4 LOSO seasons (`loso_seasons_better_on_both = 3`, `loso_seasons_evaluated = 4`).
+
+2026 now wins on rank-MAE (3.2125 vs 3.2148) but still loses on Spearman (0.7217 vs 0.7254), so it still fails the "both metrics" test. The verdict rests on 3 of 4 seasons plus forward chaining, not on all four seasons.
 
 This verdict is narrow. It is a pass on a pre-declared criterion, not evidence of forecasting accuracy. The margins are small, as the tables below show.
 
@@ -162,65 +176,65 @@ This verdict is narrow. It is a pass on a pre-declared criterion, not evidence o
 
 | Held-out season | Races | Blend Spearman | Baseline Spearman | Blend rank-MAE | Baseline rank-MAE | Better on both |
 |---|---|---|---|---|---|---|
-| 2023 | 22 | 0.6696 | 0.6668 | 3.3170 | 3.4354 | yes |
-| 2024 | 24 | 0.7448 | 0.7098 | 2.8371 | 3.0166 | yes |
-| 2025 | 23 | 0.6934 | 0.6788 | 3.0544 | 3.2059 | yes |
-| 2026 | 23 | 0.7220 | 0.7257 | 3.2097 | 3.2080 | **no (lost on both)** |
+| 2023 | 22 | 0.6722 | 0.6668 | 3.2983 | 3.4354 | yes |
+| 2024 | 24 | 0.7429 | 0.7098 | 2.8523 | 3.0166 | yes |
+| 2025 | 23 | 0.6942 | 0.6788 | 3.0641 | 3.2059 | yes |
+| 2026 | 23 | 0.7217 | 0.7254 | 3.2125 | 3.2148 | **no (Spearman lost; rank-MAE won)** |
 
-The 2026 fold is the only one where the blend lost. Its Spearman is lower and its rank-MAE is higher than the baseline's.
+The 2026 fold is the only one where the blend did not win on both metrics. Its Spearman is lower than the baseline's, and its rank-MAE is lower by 0.0023, so the rank-MAE win is small.
 
 ### 7.3 LOSO pooled, 92 races (`headline.loso_pooled_per_race_means`)
 
 | Metric (scope: all starters excl. DNS unless noted) | Blend | Baseline | Raw XGBoost | Naive (grid) |
 |---|---|---|---|---|
-| Spearman | **0.7083** | 0.6958 | 0.6952 | 0.6700 |
-| Rank-MAE (lower is better) | **3.0993** | 3.2119 | 3.1805 | 3.2496 |
-| Raw MAE | **3.0518** | 3.1276 | 3.1416 | 3.3040 |
-| Top-3 overlap | 0.6884 | 0.6449 | 0.6703 | 0.6703 |
-| Top-10 overlap | 0.7989 | 0.7880 | 0.8000 | 0.7826 |
-| Spearman, classified only | **0.7964** | 0.7815 | 0.7868 | 0.7484 |
-| Rank-MAE, classified only | **2.2603** | 2.3659 | 2.3351 | 2.4870 |
+| Spearman | **0.7085** | 0.6957 | 0.6941 | 0.6700 |
+| Rank-MAE (lower is better) | **3.1019** | 3.2136 | 3.1980 | 3.2503 |
+| Raw MAE | **3.0567** | 3.1265 | 3.1486 | 3.3027 |
+| Top-3 overlap | 0.6920 | 0.6449 | 0.6630 | 0.6703 |
+| Top-10 overlap | 0.7967 | 0.7880 | 0.7978 | 0.7826 |
+| Spearman, classified only | **0.7963** | 0.7814 | 0.7855 | 0.7486 |
+| Rank-MAE, classified only | **2.2628** | 2.3674 | 2.3500 | 2.4872 |
 
-Raw XGBoost alone has a lower Spearman than the baseline (0.6952 vs 0.6958). The Spearman gain of the served blend comes from combining the two. Raw XGBoost does have a lower rank-MAE than the baseline.
+Raw XGBoost alone has a lower Spearman than the baseline (0.6941 vs 0.6957). The Spearman gain of the served blend comes from combining the two. Raw XGBoost does have a lower rank-MAE than the baseline (3.1980 vs 3.2136). On the top-10 overlap, raw XGBoost (0.7978) is marginally above the blend (0.7967).
 
 ### 7.4 Calibration (`headline.loso_brier`, `loso_calibration`)
 
 | Method (92 LOSO races) | Brier P(win) | Brier P(podium) |
 |---|---|---|
-| Blend | **0.03012** | **0.06455** |
-| Baseline | 0.03383 | 0.07276 |
-| Climatology (uniform 1/N and 3/N) | 0.04714 | 0.12665 |
+| Blend | **0.03010** | **0.06453** |
+| Baseline | 0.03381 | 0.07272 |
+| Climatology (uniform 1/N and 3/N) | 0.04711 | 0.12659 |
 
-Relative to the baseline, the blend's Brier is about 11% lower for P(win) and about 11% lower for P(podium) (derived from the values above). Calibration tables are in `loso_calibration`. The top probability bins are sparse: for the blend's P(win), the bin 0.7-1.0 has n = 9 and the bin 0.5-0.7 has n = 30 (`loso_calibration.blend.reliability_win`). Treat the top bins as anecdotal.
+Relative to the baseline, the blend's Brier is about 11% lower for P(win) and about 11% lower for P(podium) (derived from the values above). Calibration tables are in `loso_calibration`. The top probability bins are sparse: for the blend's P(win), the bin 0.7-1.0 has n = 9 and the bin 0.5-0.7 has n = 32 (`loso_calibration.blend.reliability_win`). Treat the top bins as anecdotal.
 
 ### 7.5 Forward chaining, 70 races (2024-2026) (`headline.forward_pooled`, `forward_brier`)
 
 | Metric | Blend | Baseline |
 |---|---|---|
-| Spearman | 0.7183 | 0.7049 |
-| Rank-MAE | 3.0527 | 3.1417 |
-| Brier P(podium) | 0.06627 | 0.07322 |
-| Brier P(win) | 0.0336 | 0.0361 |
+| Spearman | 0.7182 | 0.7048 |
+| Rank-MAE | 3.0536 | 3.1439 |
+| Brier P(podium) | 0.06623 | 0.07317 |
+| Brier P(win) | 0.03358 | 0.03609 |
 
 ### 7.6 Paired tests (`headline.paired_tests_*`)
 
 | Comparison | Races | Blend better / worse | Sign test p (two-sided) | Mean diff | Bootstrap 95% CI |
 |---|---|---|---|---|---|
-| LOSO Spearman | 92 | 51 / 40 | 0.2945 | +0.0125 | [0.0028, 0.0226] |
-| LOSO rank-MAE | 92 | 52 / 29 | **0.014** | 0.1126 lower | [0.0422, 0.1832] |
-| Forward Spearman | 70 | 42 / 28 | 0.1196 | +0.0134 | [0.0031, 0.0240] |
-| Forward rank-MAE | 70 | 38 / 23 | 0.0722 | 0.0890 lower | [0.0090, 0.1693] |
+| LOSO Spearman | 92 | 52 / 39 | 0.2082 | +0.0128 | [0.0032, 0.0231] |
+| LOSO rank-MAE | 92 | 51 / 29 | **0.0183** | 0.1117 lower | [0.0385, 0.1871] |
+| Forward Spearman | 70 | 42 / 28 | 0.1196 | +0.0134 | [0.0030, 0.0240] |
+| Forward rank-MAE | 70 | 39 / 23 | 0.0559 | 0.0903 lower | [0.0107, 0.1706] |
 
-The bootstrap intervals exclude zero, but the sign tests do not reach conventional thresholds for Spearman. The better and worse counts add up to less than the race count, because of ties. The pooled means and the per-season gate are the other evidence, and the difference is modest throughout. The forward races (2024-2026) are a subset of the LOSO races, so the two sets of tests are not independent. None of the tests is multiplicity-adjusted.
+The bootstrap intervals exclude zero. The sign test is below 0.05 only for LOSO rank-MAE (p = 0.0183). LOSO Spearman (0.2082), forward Spearman (0.1196) and forward rank-MAE (0.0559) do not reach that threshold. The better and worse counts add up to less than the race count, because of ties. The pooled means and the per-season gate are the other evidence, and the difference is modest throughout. The forward races (2024-2026) are a subset of the LOSO races, so the two sets of tests are not independent. None of the tests is multiplicity-adjusted.
 
 ### 7.7 Rain ablation (`headline.rain_ablation`, LOSO pooled)
 
 | Feature set | Blend Spearman | Blend rank-MAE | Blend Brier P(win) | Blend Brier P(podium) |
 |---|---|---|---|---|
-| `no_rain` | 0.7087 | 3.0961 | 0.03036 | 0.06450 |
-| `with_rain` | 0.7086 | 3.0839 | 0.03003 | 0.06458 |
+| `no_rain` | 0.7097 | 3.0950 | 0.03036 | 0.06468 |
+| `with_rain` | 0.7088 | 3.0909 | 0.03001 | 0.06442 |
 
-The effect of `rain` is negligible and mixed. Spearman is equal to four decimals (0.7087 vs 0.7086). Rank-MAE, the selection metric, and P(win) Brier are slightly better with `rain`, and P(podium) Brier is slightly worse. Two of the four LOSO folds selected `with_rain` (2024 and 2025). The shipped final model uses `no_rain` (section 7.9).
+The effect of `rain` is small and mixed. Spearman favours `no_rain` (0.7097 vs 0.7088). `with_rain` is slightly better on rank-MAE (the selection metric), on P(win) Brier and on P(podium) Brier. Two of the four LOSO folds selected `with_rain` (2024 and 2025). The shipped final model uses `no_rain` (section 7.9), where the inner-selection rank-MAE was a near-tie. The rain ablation is a fixed-feature-set comparison, so it does not reproduce the nested selection exactly.
 
 ### 7.8 Serving stress test (`headline.serving_stress_test`)
 
@@ -228,16 +242,19 @@ The 92 LOSO held-out races re-scored with the qualifying classification as grid.
 
 | Method | Spearman, starting grid | Spearman, quali grid | Rank-MAE, starting grid | Rank-MAE, quali grid |
 |---|---|---|---|---|
-| Blend | 0.7083 | 0.7075 | 3.0993 | 3.1135 |
-| Raw XGBoost | 0.6952 | 0.6947 | 3.1805 | 3.1985 |
-| Naive | 0.6700 | 0.6877 | 3.2496 | 3.1728 |
+| Blend | 0.7085 | 0.7082 | 3.1019 | 3.1091 |
+| Raw XGBoost | 0.6941 | 0.6943 | 3.1980 | 3.2085 |
+| Naive | 0.6700 | 0.6878 | 3.2503 | 3.1735 |
 
-Using the qualifying grid, the blend's Spearman is almost unchanged and its rank-MAE is about 0.014 higher. The naive method's rank-MAE is better with the qualifying grid. This is a sensitivity check, not a claim about the served grid.
+Using the qualifying grid, the blend's Spearman is almost unchanged (0.7085 to 0.7082) and its rank-MAE is about 0.007 higher (3.1019 to 3.1091). The naive method's rank-MAE is better with the qualifying grid. This is a sensitivity check, not a claim about the served grid.
 
 ### 7.9 Final model and selection stability (`headline.final_model`, `loso.*.selected`)
 
-- The final artifact (if trained) uses `no_rain` with `max_depth = 4`, `n_estimators = 150`, `learning_rate = 0.05`, `min_child_weight = 5`. Features: `grid_position`, `quali_delta`, `practice_delta`, `long_run_delta`, `track_races`, `track_avg_finish`, `track_best`, `form_avg_finish`. It was selected on all four seasons.
-- The per-fold selections differed: 2023 `no_rain` depth 2; 2024 `with_rain` depth 2; 2025 `with_rain` depth 2; 2026 `no_rain` depth 3 (all with 150 trees). The LOSO numbers therefore evaluate the selection procedure, not the shipped hyper-parameters. The depth-4 final model was never evaluated on a held-out season.
+- The final artifact (if trained) uses `no_rain` with `max_depth = 3`, `n_estimators = 150`, `learning_rate = 0.05`, `min_child_weight = 5`. Features: `grid_position`, `quali_delta`, `practice_delta`, `long_run_delta`, `track_races`, `track_avg_finish`, `track_best`, `form_avg_finish`. It was selected with the inner leave-one-season-out scheme on all four seasons.
+- The choice is a near-tie. The inner rank-MAE for the final selection is 3.1979 for `no_rain` vs 3.1989 for `with_rain`, and the depth decision is also close (section 10, item 20).
+- The per-fold LOSO selections: 2023 `no_rain` depth 2; 2024 `with_rain` depth 2; 2025 `with_rain` depth 2; 2026 `no_rain` depth 3 (all with 150 trees).
+- The forward-chaining fold selections: 2024 `no_rain` depth 2; 2025 `with_rain` depth 2; 2026 `no_rain` depth 3 (150 trees).
+- The shipped configuration equals the 2026 LOSO fold's selection, but that fold trained on 2023-2025 only. The LOSO numbers evaluate the selection procedure, not the final fit on all four seasons. No held-out score exists for the final fit itself.
 
 ## 8. Data coverage (`coverage`)
 
@@ -246,9 +263,9 @@ Using the qualifying grid, the blend's Spearman is almost unchanged and its rank
 | 2023 | 22 | Imola (cancelled) | 436 | 4 |
 | 2024 | 24 | none | 474 | 5 |
 | 2025 | 23 | Baku (laps endpoint returned 404 for the session; feature build failed) | 449 | 0 |
-| 2026 | 23 | Sakhir (cancelled), Jeddah (cancelled) | 496 | 1 |
+| 2026 | 23 | Sakhir (cancelled), Jeddah (cancelled) | 497 | 1 |
 
-Total: 92 usable races, 1,855 rows with a target excluding DNS. Each season has one driver in the race list without a result row, except 2024 (none). Swallowed client errors: 0.
+Total: 92 usable races, 1,856 rows with a target excluding DNS. Roster drivers without a result row (`drivers_without_result_row`): 1 in 2023, 0 in 2024, 1 in 2025, 0 in 2026. Swallowed client errors: 0.
 
 Grid source per race: starting grid in 90 races; `qualifying_result` in 1 and `qualifying_lap_order` in 1, both in 2023.
 
@@ -284,22 +301,23 @@ Notes:
 
 These are the main limits on what the evidence supports. Read them before relying on any output.
 
-1. **Thin margin.** The blend's advantage is small (Spearman +0.0125 mean per race; rank-MAE 0.1126 lower). Sign-test p-values are 0.2945 (LOSO Spearman), 0.1196 (forward Spearman), 0.014 (LOSO rank-MAE) and 0.0722 (forward rank-MAE). Only the LOSO rank-MAE result is below 0.05. The forward rank-MAE result is directionally consistent but not below 0.05, and none of the four tests is multiplicity-adjusted.
-2. **The gain comes from the ensemble, not from XGBoost alone.** Raw XGBoost has Spearman 0.6952, below the baseline's 0.6958. The served 70/30 blend reaches 0.7083. The blend weight is a fixed constant that the evaluation did not tune.
-3. **One held-out season lost on both metrics.** 2026 is 0.7220 vs 0.7257 Spearman and 3.2097 vs 3.2080 rank-MAE (blend vs baseline). The criterion passed with 3 of 4 seasons, as its text requires.
-4. **The served hyper-parameters were never evaluated.** The final `no_rain`, depth 4 model comes from selection on all four seasons. Each LOSO fold chose depth 2 or 3. No held-out season scored the depth-4 model.
+1. **Thin margin.** The blend's advantage is small (Spearman +0.0128 mean per race; rank-MAE 0.1117 lower). Sign-test p-values are 0.2082 (LOSO Spearman), 0.1196 (forward Spearman), 0.0183 (LOSO rank-MAE) and 0.0559 (forward rank-MAE). Only the LOSO rank-MAE result is below 0.05. The forward rank-MAE result is directionally consistent but not below 0.05, and none of the four tests is multiplicity-adjusted.
+2. **The gain comes from the ensemble, not from XGBoost alone.** Raw XGBoost has Spearman 0.6941, below the baseline's 0.6957. The served 70/30 blend reaches 0.7085. The blend weight is a fixed constant that the evaluation did not tune.
+3. **One held-out season lost on Spearman.** 2026 is 0.7217 vs 0.7254 Spearman (blend lost) and 3.2125 vs 3.2148 rank-MAE (blend won, by 0.0023). The 2026 fold therefore does not pass the "both metrics" test. The criterion passed with 3 of 4 seasons, as its text requires. The verdict also rests on forward chaining.
+4. **The shipped fit has no held-out score.** The final model (`no_rain`, depth 3, 150 trees) is fitted on all four seasons. The 2026 fold selected the same configuration, but trained on 2023-2025. Each LOSO fold chose depth 2 or 3.
 5. **Rain does not reach the shipped XGBoost model.** The final feature set excludes `rain`. In the served blend, `rain` only changes the baseline weights (30% of the expected position) and the Monte-Carlo sigma, which is 2.2 instead of 1.4 when wet.
-6. **The rain proxy is weak.** Only 10 of 92 races (4, 5, 0 and 1 by season) had a wet pre-race session. The ablation shows a negligible, mixed effect (section 7.7). The flag is based on at least half of the samples in a session, and it uses only FP1-FP3 and Qualifying. It does not represent race-day rain.
+6. **The rain proxy is weak.** Only 10 of 92 races (4, 5, 0 and 1 by season) had a wet pre-race session. The ablation shows a small, mixed effect (section 7.7). The flag is based on at least half of the samples in a session, and it uses only FP1-FP3 and Qualifying. It does not represent race-day rain.
 7. **2023 has no track history.** The 2023 fold has no earlier seasons, so `track_avg_finish` and `track_best` are missing for every 2023 driver row, and the 2023 fold depends on the other features. `track_races` is 0 for all rows.
-8. **The 2026 regulation reset is not validated.** Only the 2026 held-out fold tests the model on the new rules, and there the blend lost on both metrics. That fold is trained on 2023-2025 only, so the model has seen no post-reset results. Track history carries pre-2026 results into 2026 predictions. Form is computed within the season. The evaluation does not isolate the effect of the rule change.
+8. **The 2026 regulation reset is not validated.** Only the 2026 held-out fold tests the model on the new rules, and there the blend lost on Spearman while winning on rank-MAE. That fold is trained on 2023-2025 only, so the model has seen no post-reset results. Track history carries pre-2026 results into 2026 predictions. Form is computed within the season. The evaluation does not isolate the effect of the rule change.
 9. **Track history and form use classified finishers only.** A driver who did not finish or was not classified contributes no position, so DNFs reduce history to finishers. DNFs are only reflected in `dnf_rate`, which affects the simulation and not the ML features.
 10. **Practice deltas use the minimum over sessions.** `practice_delta` and `long_run_delta` take the best value across the practice sessions. On sprint weekends only FP1 exists. The baseline labels say "Long-run pace (FP2)" and "Practice pace (FP1-FP3)", but the code takes the minimum over all practice sessions. The label for long-run pace is inaccurate.
 11. **Deleted laps and track-limit laps are not filtered.** The code uses any lap with a `lap_duration`. No deletion or track-limit flag is read.
 12. **Red flags are not handled.** Laps and results from red-flagged sessions are used as recorded, which can mix pace from different conditions.
 13. **No team or constructor feature.** Team changes are not modelled. Track history and form follow the driver identity across teams, so a driver who changed team carries earlier results into the new car.
-14. **Pit-lane starters have no special handling.** The grid mechanism is described in 2.1. A partial `starting_grid` can be used with `None` grid positions for uncovered drivers, while `grid_provisional` is `false`. In 2026, one `grid_position` is missing in a race that used `starting_grid`. That fits a partial grid but also a driver with an unresolved number, so the counts do not show which. In 2023 two races used a provisional grid.
+14. **Pit-lane starters have no special handling.** The grid mechanism is described in 2.1. In the evaluated data no `grid_position` is missing (`missing_feature_counts.grid_position` is 0 in every season), so the partial-grid case does not arise there, although the code can produce it. In 2023 two races used a provisional grid.
 15. **Non-classified training targets use a heuristic order.** Drivers who did not finish are ordered by laps completed. This is a label convention, not an official result.
 16. **Small sample.** 92 LOSO races and 70 forward races across four seasons. Results from one season, or from the 2024 forward fold (trained on one season), carry wide uncertainty.
 17. **Coverage gaps.** Baku 2025 is missing because a laps endpoint returned 404. Cancelled races are excluded. Pre-2023 seasons are not collected.
-18. **The evaluation mostly uses the official grid.** 90 of 92 races were scored with `starting_grid`, which includes penalties and may not be known when a prediction is wanted. `features.py` notes that the qualifying classification is typical before the grid is published. With the qualifying grid the blend's rank-MAE is about 0.014 worse (section 7.8).
+18. **The evaluation mostly uses the official grid.** 90 of 92 races were scored with `starting_grid`, which includes penalties and may not be known when a prediction is wanted. `features.py` notes that the qualifying classification is typical before the grid is published. With the qualifying grid the blend's rank-MAE is about 0.007 worse (section 7.8).
 19. **Identity assumption.** The driver join assumes `name_acronym` is 1:1 with `full_name` across OpenF1 2023-2026. This is stated in the code docstring and is not checked by a test in this repository.
+20. **The final selection is a near-tie and depends on run details.** The final `no_rain` depth-3 model is chosen by differences of about 0.002 or less in the inner rank-MAE (section 7.9). XGBoost with `subsample = 0.9` (`training.py`) depends on the order of training rows, and a single changed dataset row moved the selected depth from 4 to 3 in an earlier run, while the cross-validated verdict stayed `ship`. Treat metric differences below about 0.002 between candidate configurations as run-to-run noise, not as evidence for one configuration over another.

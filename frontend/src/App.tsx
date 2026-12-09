@@ -13,7 +13,7 @@ import {
   fetchDriverTrajectory,
   shutdownServer,
 } from './services/api';
-import { formatGap, formatTimeMMSS } from './utils/driver';
+import { buildStandings, formatGap, formatTimeMMSS } from './utils/driver';
 import { Driver, DriverLap, DriverTrajectory, Session, TrackLayout } from './types/f1';
 import { ChevronRight, Power, CheckCircle, AlertTriangle } from 'lucide-react';
 
@@ -124,6 +124,7 @@ export const App: React.FC = () => {
         // Filter out sessions that haven't happened yet (date_start > now)
         const now = new Date();
         const pastSessions = sessions2026.filter(s => {
+          if (s.is_cancelled === true) return false;
           const sessionDate = new Date(s.date_start);
           return sessionDate <= now;
         });
@@ -176,18 +177,10 @@ export const App: React.FC = () => {
 
         setLayout(trackData);
         
-        // Sort drivers by fastest lap time (slowest to fastest, then reverse for descending)
-        const driversWithTimes = driverList.map(driver => ({
-          driver,
-          lapTime: fastestLaps.get(driver.driver_number) || Infinity
-        }));
-        
-        // Sort by lap time ascending (fastest first), but we want fastest at top
-        // So we sort by lapTime ascending, then reverse to get fastest first
-        const sortedDrivers = driversWithTimes
-          .sort((a, b) => a.lapTime - b.lapTime)
-          .map(item => item.driver);
-        
+        // Classified drivers first (API position, then lap time); drivers
+        // without a time/result go last
+        const sortedDrivers = buildStandings(driverList, fastestLaps).map((r) => r.driver);
+
         setDrivers(sortedDrivers);
         setFastestLaps(fastestLaps);
 
@@ -334,7 +327,7 @@ export const App: React.FC = () => {
       />
 
       {/* Error notification banner */}
-      {error && (
+      {error && activeTab !== 'predictions' && (
         <div className="mx-6 mt-3 px-4 py-2 rounded-xl bg-red-950/70 border border-red-500/50 text-red-200 text-xs flex items-center justify-between z-40 backdrop-blur-md">
           <span className="flex items-center gap-2">
             <AlertTriangle size={14} className="shrink-0" />

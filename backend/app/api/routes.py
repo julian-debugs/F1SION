@@ -5,10 +5,12 @@ telemetry curves, and machine learning prediction inference.
 """
 
 import asyncio
+import datetime
 import os
 import signal
 from typing import Any, Optional
 
+import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.config import (
@@ -80,6 +82,7 @@ async def get_sessions(
                 date_start=s.get("date_start", ""),
                 date_end=s.get("date_end", ""),
                 gmt_offset=s.get("gmt_offset"),
+                is_cancelled=s.get("is_cancelled"),
             )
             for s in sorted_sessions
         ]
@@ -115,84 +118,166 @@ async def get_track_layout(session_key: int) -> TrackLayoutResponse:
         ) from exc
 
 
+FALLBACK_TEAM_COLOUR = "#808080"
+DEFAULT_TEAM_COLOUR = "#E10600"  # official F1 red, only when a known driver lacks a colour
+
+
+def _hex_colour(colour: Optional[str], default: str) -> str:
+    """Normalises an OpenF1 colour to ``#RRGGBB`` (adds the hash, applies ``default``)."""
+    if not colour:
+        return default
+    return colour if colour.startswith("#") else f"#{colour}"
+
+
+def _result_has_no_time(result: dict[str, Any]) -> bool:
+    """True when a result row carries no classification or no timed lap."""
+    if result.get("position") is None or result.get("dns"):
+        return True
+    duration = result.get("duration")
+    # Qualifying: duration is [Q1, Q2, Q3]; all None means no time was set.
+    return isinstance(duration, list) and all(v is None for v in duration)
+
+
+async def _sibling_drivers(
+    session_key: int, wanted: set[int]
+) -> dict[int, dict[str, Any]]:
+    """Looks up ``wanted`` driver numbers in other sessions of the same meeting.
+
+    Uses the (disk-cached) session calendar and drivers lists. Best effort:
+    any upstream failure just leaves the numbers unresolved.
+    """
+    found: dict[int, dict[str, Any]] = {}
+    try:
+        anchor: Optional[dict[str, Any]] = None
+        calendars: list[dict[str, Any]] = []
+        for year in range(datetime.date.today().year, 2022, -1):
+            try:
+                sessions = await client.get_sessions(year=year)
+            except Exception:
+                continue
+            anchor = next((x for x in sessions if x.get("session_key") == session_key), None)
+            if anchor:
+                calendars = sessions
+                break
+        if not anchor:
+            return found
+        siblings = [
+            x
+            for x in calendars
+            if x.get("meeting_key") == anchor.get("meeting_key")
+            and x.get("session_key") != session_key
+        ]
+        # Closest in time first: same-day sessions share the most reliable roster.
+        siblings.sort(key=lambda x: abs(_ts(x.get("date_start")) - _ts(anchor.get("date_start"))))
+        for sibling in siblings:
+            if not wanted - found.keys():
+                break
+            try:
+                roster = await client.get_drivers(sibling["session_key"])
+            except Exception:
+                continue
+            for d in roster:
+                number = d.get("driver_number")
+                if number in wanted and number not in found:
+                    found[number] = d
+    except Exception:
+        pass
+    return found
+
+
+def _ts(value: Any) -> float:
+    try:
+        return datetime.datetime.fromisoformat(str(value)).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _driver_entry(
+    number: int,
+    d: Optional[dict[str, Any]],
+    result: Optional[dict[str, Any]],
+) -> DriverResponse:
+    """Builds a response entry; ``d`` None yields an explicit unknown-driver fallback."""
+    if d is None:
+        colour = FALLBACK_TEAM_COLOUR
+        return DriverResponse(
+            driver_number=number,
+            broadcast_name=f"Driver #{number}",
+            full_name=None,
+            name_acronym=f"#{number}",
+            team_name="Unknown",
+            team_colour=colour,
+            position=result.get("position") if result else None,
+            no_classification=_result_has_no_time(result) if result else True,
+        )
+    return DriverResponse(
+        driver_number=number,
+        broadcast_name=d.get("broadcast_name", "UNKNOWN"),
+        full_name=d.get("full_name"),
+        name_acronym=d.get("name_acronym", "UNK"),
+        team_name=d.get("team_name") or (result or {}).get("team_name", "Independent"),
+        team_colour=_hex_colour(
+            d.get("team_colour") or (result or {}).get("team_colour"), DEFAULT_TEAM_COLOUR
+        ),
+        headshot_url=d.get("headshot_url"),
+        country_code=d.get("country_code"),
+        position=result.get("position") if result else None,
+        no_classification=_result_has_no_time(result) if result else True,
+    )
+
+
 @router.get(
     "/sessions/{session_key}/drivers",
     response_model=list[DriverResponse],
     summary="List session drivers",
-    description="Retrieves drivers sorted by qualifying/race position with liveries and team identifiers.",
+    description=(
+        "Retrieves drivers sorted by qualifying/race position with liveries and team "
+        "identifiers. Every session_result row is returned: numbers missing from the "
+        "session roster are resolved from sibling sessions of the meeting, else returned "
+        "as an explicit 'Unknown' fallback. Roster drivers without a result (or without a "
+        "time) have position null / no_classification true and come last."
+    ),
 )
 async def get_drivers(session_key: int) -> list[DriverResponse]:
     """Retrieves all participating drivers sorted by position, with normalized team colors."""
     try:
-        # Try to get drivers first (always needed)
         raw_drivers = await client.get_drivers(session_key)
-        
-        # Try to get results (contains position data for qualifying/race) - may not exist
-        results = []
+
+        # Results may not exist (404 / empty) for some sessions; positions stay null then.
         try:
             results = await client.get_results(session_key)
         except Exception:
-            # Results endpoint may return 404 for some sessions - that's fine, just continue without positions
             results = []
-        
-        # Create a mapping from driver_number to driver details
+
         driver_map = {d.get("driver_number"): d for d in raw_drivers}
-        
-        # Sort drivers by position from results
-        formatted: list[DriverResponse] = []
-        used_drivers = set()
-        
-        # First pass: add drivers from results in position order
+
+        # De-duplicate result rows by driver number, keep the first.
+        result_rows: dict[int, dict[str, Any]] = {}
         for r in results:
-            driver_number = r.get("driver_number")
-            if driver_number in driver_map and driver_number not in used_drivers:
-                d = driver_map[driver_number]
-                colour = d.get("team_colour") or r.get("team_colour")
-                if colour and not colour.startswith("#"):
-                    colour = f"#{colour}"
-                elif not colour:
-                    colour = "#E10600"  # Official F1 red fallback
-                
-                formatted.append(
-                    DriverResponse(
-                        driver_number=driver_number,
-                        broadcast_name=d.get("broadcast_name", "UNKNOWN"),
-                        full_name=d.get("full_name"),
-                        name_acronym=d.get("name_acronym", "UNK"),
-                        team_name=d.get("team_name", r.get("team_name", "Independent")),
-                        team_colour=colour,
-                        headshot_url=d.get("headshot_url"),
-                        country_code=d.get("country_code"),
-                        position=r.get("position"),
-                    )
-                )
-                used_drivers.add(driver_number)
-        
-        # Second pass: add any remaining drivers not in results
-        for d in raw_drivers:
-            driver_number = d.get("driver_number")
-            if driver_number not in used_drivers:
-                colour = d.get("team_colour")
-                if colour and not colour.startswith("#"):
-                    colour = f"#{colour}"
-                elif not colour:
-                    colour = "#E10600"
-                
-                formatted.append(
-                    DriverResponse(
-                        driver_number=driver_number,
-                        broadcast_name=d.get("broadcast_name", "UNKNOWN"),
-                        full_name=d.get("full_name"),
-                        name_acronym=d.get("name_acronym", "UNK"),
-                        team_name=d.get("team_name", "Independent"),
-                        team_colour=colour,
-                        headshot_url=d.get("headshot_url"),
-                        country_code=d.get("country_code"),
-                        position=None,
-                    )
-                )
-        
-        return formatted
+            number = r.get("driver_number")
+            if number is not None and number not in result_rows:
+                result_rows[number] = r
+
+        unknown = {n for n in result_rows if n not in driver_map}
+        if unknown:
+            driver_map.update(await _sibling_drivers(session_key, unknown))
+
+        def _order(r: dict[str, Any]) -> tuple[int, int]:
+            pos = r.get("position")
+            return (0, pos) if pos is not None else (1, 0)
+
+        # Classified rows first by position; position-less rows after them (stable).
+        entries: list[DriverResponse] = [
+            _driver_entry(number, driver_map.get(number), r)
+            for number, r in sorted(result_rows.items(), key=lambda kv: _order(kv[1]))
+        ]
+        # Roster drivers without a result row: kept, last, never given a position.
+        entries.extend(
+            _driver_entry(d["driver_number"], d, None)
+            for d in raw_drivers
+            if d.get("driver_number") is not None and d["driver_number"] not in result_rows
+        )
+        return entries
     except Exception as exc:
         raise HTTPException(
             status_code=500, detail=f"Failed to fetch drivers: {str(exc)}"
@@ -284,12 +369,17 @@ async def predict_race_endpoint(
 ) -> RacePredictionResponse:
     """Predicts the race outcome for the weekend containing ``session_key``."""
     try:
-        weekend = await resolve_weekend(client, session_key)
+        try:
+            weekend = await resolve_weekend(client, session_key)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=404, detail=f"Unknown session_key {session_key}."
+            ) from exc
         race_session = weekend.get("race")
         if not race_session:
             raise HTTPException(
                 status_code=404,
-                detail=f"No race session found for meeting {weekend.get('meeting_key')}.",
+                detail=await _no_race_detail(weekend),
             )
         features = await build_weekend_features(client, race_session)
         if not features.get("drivers"):
@@ -300,10 +390,34 @@ async def predict_race_endpoint(
         return RacePredictionResponse(**await predict_race(features))
     except HTTPException:
         raise
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="OpenF1 is temporarily unavailable or rate-limiting; please retry shortly.",
+        ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=500, detail=f"Failed to predict race: {str(exc)}"
         ) from exc
+
+
+async def _no_race_detail(weekend: dict[str, Any]) -> str:
+    """Explains why a weekend has no usable Race session (cancelled vs absent)."""
+    meeting_key = weekend.get("meeting_key")
+    try:
+        sessions = await client.get_sessions(year=int(weekend.get("year") or 0))
+    except Exception:
+        sessions = []
+    cancelled = any(
+        s.get("meeting_key") == meeting_key
+        and s.get("session_name") == "Race"
+        and s.get("is_cancelled")
+        for s in sessions
+    )
+    place = weekend.get("country_name") or f"meeting {meeting_key}"
+    if cancelled:
+        return f"The {place} Grand Prix was cancelled - there is no race to predict."
+    return f"No Grand Prix race session found for meeting {meeting_key} (e.g. testing)."
 
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
