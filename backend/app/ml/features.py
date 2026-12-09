@@ -10,12 +10,28 @@ predictions and training runs are fast and rate-limit friendly.
 
 from __future__ import annotations
 
+import logging
 import statistics
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from app.data.openf1 import OpenF1Client
 
+logger = logging.getLogger(__name__)
+
 PRACTICE_SESSION_NAMES = ("Practice 1", "Practice 2", "Practice 3")
+
+# OpenF1 labels Sprints with session_type "Race" and Sprint Qualifying with
+# session_type "Qualifying", so the Grand Prix sessions must be selected by
+# ``session_name``. Pre-season test days ("Day 1".."Day 3") carry
+# session_type "Practice" and are excluded by the practice name whitelist.
+RACE_SESSION_NAME = "Race"
+QUALIFYING_SESSION_NAME = "Qualifying"
+SPRINT_SESSION_NAME = "Sprint"
+SPRINT_QUALIFYING_SESSION_NAME = "Sprint Qualifying"
+# 2023 called sprint qualifying "Sprint Shootout". Only ever used for the
+# optional ``sprint_qualifying`` context key, never as Grand Prix Qualifying.
+SPRINT_QUALIFYING_SESSION_NAMES = (SPRINT_QUALIFYING_SESSION_NAME, "Sprint Shootout")
 
 # Outlier cap for long-run pace: laps slower than this multiple of the
 # driver's own practice best are treated as traffic/lift-and-coast runs.
@@ -23,6 +39,28 @@ LONG_RUN_OUTLIER_FACTOR = 1.10
 
 # Points table used to translate finishing positions into championship value.
 F1_POINTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1]
+
+
+def is_grand_prix_race(session: dict[str, Any]) -> bool:
+    """True for the Sunday Grand Prix only (never a Sprint or test session)."""
+    return session.get("session_name") == RACE_SESSION_NAME
+
+
+def _parse_date(value: Any) -> Optional[datetime]:
+    """Parses an OpenF1 ISO-8601 timestamp into an aware UTC-comparable datetime.
+
+    Naive timestamps (no offset) are assumed to be UTC, so naive and aware
+    values can always be compared. Returns ``None`` if missing/invalid.
+    """
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def _driver_key(result: dict[str, Any]) -> tuple[Optional[str], Optional[int]]:
@@ -35,8 +73,16 @@ async def resolve_weekend(
 ) -> dict[str, Any]:
     """Resolves any session of a Grand Prix weekend into its full weekend.
 
-    Returns a dict with the race session, its practice/qualifying siblings
-    (matched by ``meeting_key``) and shared meeting metadata.
+    Returns a dict with the Grand Prix race session, its practice/qualifying
+    siblings (matched by ``meeting_key``) and shared meeting metadata. Any
+    session of the weekend -- including Sprint or Sprint Qualifying keys --
+    resolves to the Sunday ``"Race"`` and the Grand Prix ``"Qualifying"``.
+    ``race`` is ``None`` when the meeting has no ``"Race"`` session (e.g.
+    pre-season testing) or the Race is cancelled; it never falls back to the
+    Sprint. Cancelled sessions are never returned for any named key.
+
+    ``sprint`` / ``sprint_qualifying`` are exposed for context only and must
+    not feed the Grand Prix grid, pace, form or training targets.
     """
     # Fetch calendars broadly but rely on the disk cache for anything but the
     # current season, so repeated calls are near-instant.
@@ -53,9 +99,21 @@ async def resolve_weekend(
 
     weekend_sessions = [s for s in all_sessions if s.get("meeting_key") == anchor["meeting_key"]]
 
-    def _pick(session_type: str) -> Optional[dict[str, Any]]:
-        candidates = [s for s in weekend_sessions if s.get("session_type") == session_type]
+    def _pick(*session_names: str) -> Optional[dict[str, Any]]:
+        candidates = [
+            s
+            for s in weekend_sessions
+            if s.get("session_name") in session_names and not s.get("is_cancelled")
+        ]
         return candidates[0] if candidates else None
+
+    sprint = _pick(SPRINT_SESSION_NAME)
+    # The weekend *format* is a sprint weekend even if the Sprint itself was
+    # cancelled (FP1 is still the only practice), so count cancelled ones here.
+    is_sprint_format = any(
+        s.get("session_name") in (SPRINT_SESSION_NAME, *SPRINT_QUALIFYING_SESSION_NAMES)
+        for s in weekend_sessions
+    )
 
     return {
         "year": anchor.get("year"),
@@ -63,9 +121,17 @@ async def resolve_weekend(
         "circuit_short_name": anchor.get("circuit_short_name"),
         "country_name": anchor.get("country_name"),
         "location": anchor.get("location"),
-        "race": _pick("Race"),
-        "qualifying": _pick("Qualifying"),
-        "practice": {s.get("session_name"): s for s in weekend_sessions if s.get("session_type") == "Practice"},
+        "race": _pick(RACE_SESSION_NAME),
+        "qualifying": _pick(QUALIFYING_SESSION_NAME),
+        "practice": {
+            s.get("session_name"): s
+            for s in weekend_sessions
+            if s.get("session_type") == "Practice"
+            and s.get("session_name") in PRACTICE_SESSION_NAMES
+        },
+        "sprint_weekend": is_sprint_format,
+        "sprint": sprint,
+        "sprint_qualifying": _pick(*SPRINT_QUALIFYING_SESSION_NAMES),
     }
 
 
@@ -145,7 +211,7 @@ async def build_weekend_features(
                 driver_number, name_acronym, full_name, team_name,
                 team_colour, headshot_url,
                 grid_position, quali_delta, practice_delta, long_run_delta,
-                track_avg_finish, track_avg_grid, track_best, track_races,
+                track_avg_finish, track_best, track_races,
                 form_avg_finish, dnf_rate, data_quality,
             }, ...]
         }
@@ -231,7 +297,7 @@ async def build_weekend_features(
     # --- Track history (up to previous 3 seasons) -------------------------
     # Joined by driver_number: OpenF1's session_result carries no acronym,
     # and the permanent racing number is stable across seasons.
-    history: dict[int, dict[str, list[float]]] = {}
+    history: dict[int, list[float]] = {}
     year = weekend.get("year") or 0
     for past_year in [y for y in range(year - 3, year) if y >= 2023]:
         try:
@@ -241,7 +307,7 @@ async def build_weekend_features(
         for s in past_sessions:
             if s.get("circuit_short_name") != weekend.get("circuit_short_name"):
                 continue
-            if s.get("session_type") == "Race":
+            if is_grand_prix_race(s) and not s.get("is_cancelled"):
                 try:
                     race_results = await client.get_results(s["session_key"])
                 except Exception:
@@ -251,21 +317,26 @@ async def build_weekend_features(
                     n = r.get("driver_number")
                     if pos is None or n is None:
                         continue
-                    history.setdefault(n, {"finish": [], "grid": []})
-                    history[n]["finish"].append(float(pos))
+                    history.setdefault(n, []).append(float(pos))
 
-    # --- Recent form + DNF reliability (this season, before this meeting) --
+    # --- Recent form + DNF reliability (this season, before this race) ----
+    # Grand Prix races only (Sprints excluded), strictly earlier by start time.
+    # Without a race start time nothing can be proven "before", so form stays
+    # empty (surfaced as None) rather than guessed from meeting_key order.
     form: dict[int, list[float]] = {}
     dnf_tally: dict[int, tuple[int, int]] = {}  # number -> (dnfs, races)
+    current_start = _parse_date((weekend.get("race") or race_session).get("date_start"))
     try:
-        season_race_sessions = [
-            s
-            for s in await client.get_sessions(year=year)
-            if s.get("session_type") == "Race"
-            and (s.get("meeting_key") or 0) < (weekend.get("meeting_key") or 0)
-        ]
-        season_race_sessions.sort(key=lambda s: s.get("date_start") or "")
-        for s in season_race_sessions[-3:]:
+        season_race_sessions: list[tuple[datetime, dict[str, Any]]] = []
+        if current_start is not None:
+            for s in await client.get_sessions(year=year):
+                if not is_grand_prix_race(s) or s.get("is_cancelled"):
+                    continue
+                start = _parse_date(s.get("date_start"))
+                if start is not None and start < current_start:
+                    season_race_sessions.append((start, s))
+        season_race_sessions.sort(key=lambda item: item[0])
+        for _, s in season_race_sessions[-3:]:
             try:
                 results = await client.get_results(s["session_key"])
             except Exception:
@@ -282,16 +353,23 @@ async def build_weekend_features(
                 )
                 if pos is not None:
                     form.setdefault(n, []).append(float(pos))
-    except Exception:
-        pass
+    except Exception as exc:
+        # Surface as missing (None) rather than partially filled form.
+        logger.warning(
+            "Recent form/DNF unavailable for meeting %s: %r",
+            weekend.get("meeting_key"),
+            exc,
+        )
+        form = {}
+        dnf_tally = {}
 
     # --- Assemble ---------------------------------------------------------
+    practice_sessions = sorted((weekend.get("practice") or {}).keys())
+    sprint_weekend = bool(weekend.get("sprint_weekend"))
     drivers: list[dict[str, Any]] = []
     for d in raw_drivers:
         n = d.get("driver_number")
-        hist = history.get(n, {})
-        finishes = hist.get("finish", [])
-        grids_hist = hist.get("grid", [])
+        finishes = history.get(n, [])
         recent = form.get(n, [])
         dnfs, races_run = dnf_tally.get(n, (0, 0))
 
@@ -311,7 +389,6 @@ async def build_weekend_features(
                 "long_run_delta": long_run_delta.get(n),
                 "track_races": len(finishes),
                 "track_avg_finish": round(statistics.mean(finishes), 2) if finishes else None,
-                "track_avg_grid": round(statistics.mean(grids_hist), 2) if grids_hist else None,
                 "track_best": min(finishes) if finishes else None,
                 "form_avg_finish": round(statistics.mean(recent), 2) if recent else None,
                 "dnf_rate": (dnfs / races_run) if races_run else None,
@@ -320,6 +397,10 @@ async def build_weekend_features(
                     "quali_laps": quali_lap_counts.get(n, 0),
                     "practice_laps": practice_lap_counts.get(n, 0),
                     "longrun_laps": long_run_lap_counts.get(n, 0),
+                    # Additive: sprint weekends only have Practice 1, so the
+                    # practice/long-run pace rests on a single session.
+                    "practice_session_count": len(practice_sessions),
+                    "sprint_weekend": sprint_weekend,
                 },
             }
         )
@@ -333,5 +414,13 @@ async def build_weekend_features(
         "air_temp": round(statistics.mean(air_temps), 1) if air_temps else None,
         "track_temp": round(statistics.mean(track_temps), 1) if track_temps else None,
         "weather_samples": weather_sample_count,
+        # Additive context (not yet part of the PredictionContext schema).
+        "sprint_weekend": sprint_weekend,
+        "practice_sessions": practice_sessions,
+        "practice_note": (
+            "Sprint weekend: practice pace is based on Practice 1 only."
+            if sprint_weekend
+            else None
+        ),
     }
     return {"context": context, "drivers": drivers}
