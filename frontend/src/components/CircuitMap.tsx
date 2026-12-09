@@ -2,7 +2,7 @@ import React, { useMemo, useState, useEffect, useLayoutEffect, useRef, useCallba
 import { TrackLayout, Driver, DriverLap, DriverTrajectory } from '../types/f1';
 import { Play, Pause, RotateCcw, FastForward, Compass, PinOff, AlertTriangle } from 'lucide-react';
 import { Panel } from './ui/Panel';
-import { HEADING, ICON, LIVERY_DEFAULT, T_CAPTION, T_TITLE, T_VALUE } from './detailStyles';
+import { HEADING, ICON, LIVERY_DEFAULT, T_CAPTION, T_TITLE } from './detailStyles';
 import { cleanHeadshotUrl, formatDriverName, formatTimeMMSS, sectorTiming, SectorTiming } from '../utils/driver';
 
 interface CircuitMapProps {
