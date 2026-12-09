@@ -2,6 +2,7 @@ import React, {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -142,6 +143,13 @@ const HINTS: Record<string, Hint> = {
  * CircuitMap driver card uses — so it can never be clipped by a scroll
  * container or hang off-screen.
  */
+const UNPLACED_STYLE: CSSProperties = {
+  position: 'fixed',
+  left: 0,
+  top: 0,
+  visibility: 'hidden',
+};
+
 function GlassInfo({
   hintKey,
   extra,
@@ -159,7 +167,9 @@ function GlassInfo({
   const anchorRef = useRef<HTMLSpanElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const [style, setStyle] = useState<CSSProperties>({});
+  // Until the card has been measured and placed it stays invisible at a fixed
+  // origin — otherwise it flashes unpositioned (page-left) on first open.
+  const [style, setStyle] = useState<CSSProperties>(UNPLACED_STYLE);
 
   const place = useCallback(() => {
     const anchor = anchorRef.current;
@@ -185,9 +195,12 @@ function GlassInfo({
     setStyle({ position: 'fixed', left: Math.round(left), top: Math.round(top) });
   }, []);
 
-  useEffect(() => {
-    if (!open) return;
-    // Measure once mounted, then keep clamped against resize/scroll
+  // Layout effect: measure and place before the browser paints the card
+  useLayoutEffect(() => {
+    if (!open) {
+      setStyle(UNPLACED_STYLE);
+      return;
+    }
     place();
     window.addEventListener('resize', place);
     window.addEventListener('scroll', place, true);
