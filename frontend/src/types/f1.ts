@@ -88,6 +88,80 @@ export interface DriverTrajectory {
 
 /* ---------------------- Race Predictor (app.ml) ---------------------- */
 
+/** One feature's contribution to the baseline pace-index (Engine Room). */
+export interface ScoreComponent {
+  feature: string;
+  label: string;
+  /** Weight used for this feature (dry/rain dependent) */
+  weight: number;
+  /** Normalised rank in [0, 1] among drivers with data (null when missing) */
+  rank: number | null;
+  /** Signed contribution relative to the midfield baseline of 0.5 */
+  contribution: number | null;
+  /** False when the feature had no data — its weight was redistributed */
+  available: boolean;
+}
+
+/** DNF risk as fed into the simulation: raw season rate -> shrunk/clamped. */
+export interface DnfDetail {
+  raw_rate?: number | null;
+  races?: number | null;
+  smoothed: number;
+  clamped: boolean;
+}
+
+/** Simulated finish-position distribution from the Monte-Carlo runs. */
+export interface SimDistribution {
+  /** Share of simulated races this driver did not finish */
+  p_dnf: number;
+  /** Probability of finishing at position i for i = 1..20 */
+  histogram: number[];
+  percentiles: {
+    p10: number | null;
+    p25: number | null;
+    p50: number | null;
+    p75: number | null;
+    p90: number | null;
+  };
+}
+
+/** Per-driver transparency block: how the expected position was made. */
+export interface DriverExplanation {
+  /** 'baseline' = deterministic only, 'blend' = XGBoost 70/30 mixed in */
+  basis: 'baseline' | 'blend';
+  /** Baseline pace-index in [0, 1] (lower = better) */
+  score?: number | null;
+  /** Expected position from the pure baseline model */
+  raw_baseline_position?: number | null;
+  /** Expected position from the XGBoost artifact (when blended) */
+  ml_position?: number | null;
+  score_composition: ScoreComponent[];
+  dnf: DnfDetail;
+  sim: SimDistribution;
+}
+
+/** Lap counts backing each pace feature — data lineage per driver. */
+export interface DataQuality {
+  quali_laps: number;
+  practice_laps: number;
+  longrun_laps: number;
+}
+
+/** Race-level transparency trace of the prediction engine. */
+export interface EngineTrace {
+  model_source: string;
+  ml_used: boolean;
+  blend?: { ml: number; baseline: number } | null;
+  mode: 'dry' | 'rain';
+  weights: Record<string, number>;
+  sigma: number;
+  chaos: { min: number; max: number };
+  mc_runs: number;
+  seed: number;
+  dnf_base_rate: number;
+  dnf_shrink_prior: number;
+}
+
 export interface PredictionContext {
   circuit?: string;
   country?: string;
@@ -98,6 +172,10 @@ export interface PredictionContext {
   track_temp?: number;
   /** e.g. "xgboost + baseline blend" or "deterministic baseline" */
   model_source: string;
+  /** Total OpenF1 weather samples aggregated across the weekend */
+  weather_samples?: number;
+  /** Engine trace (weights, blend, simulation parameters) */
+  engine?: EngineTrace;
 }
 
 /** One driver's race prediction (identity fields + model output). */
@@ -124,6 +202,8 @@ export interface DriverPrediction {
   dnf_races?: number;
   /** DNF probability as actually used by the Monte-Carlo simulation (smoothed) */
   dnf_risk?: number;
+  /** Lap counts behind each pace feature (when provided by the backend) */
+  data_quality?: DataQuality;
 
   /* Model output */
   predicted_position: number;
@@ -133,6 +213,8 @@ export interface DriverPrediction {
   expected_points: number;
   /** Short human-readable drivers of this prediction, most influential first */
   top_factors: string[];
+  /** Full transparency block (Engine Room) */
+  explanation?: DriverExplanation;
 }
 
 export interface RacePrediction {

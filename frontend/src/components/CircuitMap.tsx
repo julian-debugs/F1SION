@@ -16,7 +16,10 @@ interface CircuitMapProps {
 // SVG coordinate transformation
 const SVG_WIDTH = 1000;
 const SVG_HEIGHT = 650;
-const PADDING = 28;
+// Generous padding: the sector pills float LABEL_OFFSET (44 units) beyond the
+// track outline, so the track must be drawn small enough that those pills
+// never leave the viewBox at the top/bottom edge.
+const PADDING = 84;
 
 // Computes the shared viewport transform so raw telemetry coordinates map
 // identically for the track polyline and the trajectory playback
@@ -216,6 +219,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
 
   const {
     mappedPoints,
+    strokeScale,
     sector1Path,
     sector2Path,
     sector3Path,
@@ -226,6 +230,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
     if (!layout || !layout.points || layout.points.length < 2 || !layout.bounds) {
       return {
         mappedPoints: [],
+        strokeScale: 1,
         sector1Path: '',
         sector2Path: '',
         sector3Path: '',
@@ -238,6 +243,17 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
     const { min_x, max_y } = layout.bounds;
     const { offsetX, offsetY, drawWidth, drawHeight, safeWidth, safeHeight } =
       computeViewport(layout.bounds);
+
+    // The widened PADDING (sector pills) draws the track smaller inside the
+    // fixed viewBox, while stroke widths are absolute viewBox units — left
+    // untouched, the ribbon gets relatively fatter and hairpins overlap.
+    // Compensate half of that shrink: thicker than a fully proportional
+    // ribbon (which reads as a hairline) while staying clearly below the
+    // relative thickness where adjacent hairpin segments start overlapping.
+    const REF_WIDTH = SVG_WIDTH - 2 * 28;
+    const REF_HEIGHT = SVG_HEIGHT - 2 * 28;
+    const fitScale = Math.min(1, drawWidth / REF_WIDTH, drawHeight / REF_HEIGHT);
+    const strokeScale = 1 - (1 - fitScale) * 0.5;
 
     // Map each point safely into SVG viewport coordinates
     const pts = layout.points
@@ -255,6 +271,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
     if (pts.length < 2) {
       return {
         mappedPoints: [],
+        strokeScale,
         sector1Path: '',
         sector2Path: '',
         sector3Path: '',
@@ -364,6 +381,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
 
     return {
       mappedPoints: pts,
+      strokeScale,
       sector1Path: buildSectorPath(1, false),
       sector2Path: buildSectorPath(2, false),
       sector3Path: buildSectorPath(3, true),
@@ -651,7 +669,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
                 d={d}
                 fill="none"
                 stroke="rgba(0,0,0,0.85)"
-                strokeWidth="34"
+                strokeWidth={34 * strokeScale}
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
@@ -660,7 +678,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
                 d={d}
                 fill="none"
                 stroke="#1c202c"
-                strokeWidth="26"
+                strokeWidth={26 * strokeScale}
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
@@ -669,7 +687,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
                 d={d}
                 fill="none"
                 stroke="#3a4258"
-                strokeWidth="10"
+                strokeWidth={10 * strokeScale}
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
@@ -740,7 +758,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
         )}
       </>
     ),
-    [sector1Path, sector2Path, sector3Path, startMarker, b12Marker, b23Marker]
+    [sector1Path, sector2Path, sector3Path, startMarker, b12Marker, b23Marker, strokeScale]
   );
 
 
@@ -881,7 +899,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
               d={trail.d}
               fill="none"
               stroke={driverColor}
-              strokeWidth="10"
+              strokeWidth={10 * strokeScale}
               strokeLinecap="round"
               strokeLinejoin="round"
               style={{ strokeDasharray: `0 ${trail.total + 10}` }}
