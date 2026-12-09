@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Header } from './components/Header';
+import { SessionPicker } from './components/SessionPicker';
 import { CircuitMap } from './components/CircuitMap';
 import { Leaderboard } from './components/Leaderboard';
 import { PredictionsPanel } from './components/PredictionsPanel';
@@ -316,9 +317,6 @@ export const App: React.FC = () => {
 
       {/* Global Command Header */}
       <Header
-        sessions={sessions}
-        selectedSession={selectedSession}
-        onSelectSession={setSelectedSession}
         year={selectedSession?.year || 2026}
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -348,6 +346,11 @@ export const App: React.FC = () => {
           <PredictionsPanel onActiveColorChange={handlePredictionColorChange} />
         ) : (
         <>
+        <SessionPicker
+          sessions={sessions}
+          selectedSession={selectedSession}
+          onSelectSession={setSelectedSession}
+        />
         {/* Quick Metrics Ribbon */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <Stat
