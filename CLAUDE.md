@@ -1,0 +1,82 @@
+# F1SION — Project Instructions
+
+F1 analytics, prediction and simulation platform: qualifying playback on an interactive circuit map, real-telemetry HUD, and race predictions (deterministic baseline / optional XGBoost + Monte-Carlo). The code is the source of truth; the README diagram is partly aspirational (see "Verified facts").
+
+## Stack (verified)
+
+- **Backend** — Python 3.12, FastAPI, Pydantic v2, httpx, pandas/numpy, scikit-learn, XGBoost. Venv at `backend/.venv`.
+- **Frontend** — React 18, TypeScript 5 (`strict`, `noUnusedLocals`), Vite 8, Tailwind 3.4, lucide-react. Vite proxies `/api` → `127.0.0.1:8000`.
+- **Data** — OpenF1 REST via `backend/app/data/openf1.py` (async client, JSON disk cache in `backend/cache/openf1/`, retry on 429/5xx).
+
+## Layout
+
+```
+backend/app/main.py            FastAPI app + CORS
+backend/app/api/routes.py      all /api endpoints (sessions, track, drivers, lap, trajectory, laps, predictions/race, shutdown)
+backend/app/models/schemas.py  Pydantic response contracts
+backend/app/data/openf1.py     OpenF1 client + cache
+backend/app/ml/features.py     weekend feature bundle (pace, long-run, grid, track history, form, weather)
+backend/app/ml/predictor.py    baseline pace-index, optional XGBoost, Monte-Carlo, predict_race
+backend/scripts/               train_model.py (XGBoost artifact), explore_f1.py (FastF1 exploration)
+frontend/src/App.tsx           dashboard shell (tabs: qualifying / predictions)
+frontend/src/components/       CircuitMap, PredictionsPanel, Leaderboard, Header, ErrorBoundary
+frontend/src/services/api.ts   typed fetch client
+frontend/src/types/f1.ts       TS mirror of the backend schemas
+```
+
+## Verified facts (2026-12-09 — re-check before relying on them)
+
+- **No test framework exists** (no pytest, vitest, eslint, ruff). Do not claim tests passed. Adding one is a dependency change → ask the user first.
+- **FastF1 is not used at runtime** — only in `scripts/explore_f1.py`. The app depends on OpenF1 alone.
+- **No trained artifact** at `backend/app/ml/artifacts/race_model.pkl` → `/api/predictions/race` serves the deterministic baseline.
+- `MONTE_CARLO_SEED` is fixed on purpose (reproducible responses). Do not "fix" it.
+
+## Checks (what actually exists)
+
+```bash
+cd frontend && npm run build                                  # tsc type-check + vite build
+cd backend && .venv/bin/python -c "import app.main"            # backend import smoke test
+cd backend && .venv/bin/python -m compileall -q app scripts    # syntax check
+```
+
+Running servers: `./run_dev.sh` (backend :8000, frontend :5173). **Caution:** `run_dev.sh`/`stop.sh` run `pkill -f vite`, which kills every Vite process on the machine, and `POST /api/shutdown` terminates the backend. Never call them without asking. Run uvicorn directly if a server is needed.
+
+## Conventions
+
+- Python: type hints, `from __future__ import annotations` in ml modules, Google-style docstrings, module docstring per file, async OpenF1 access through `OpenF1Client` only (never raw httpx in routes).
+- API contract = `backend/app/models/schemas.py` + `frontend/src/types/f1.ts` + `frontend/src/services/api.ts`. **They change together, in the same change set.**
+- Frontend: function components + `memo`, Tailwind utility classes, existing dark "glass" motorsport look (`f1.*` colours, Titillium/Formula1 fonts). No new UI libraries without asking.
+- Commits: Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`), feature branches → PR into `main`.
+
+## Data integrity (non-negotiable)
+
+- Never fabricate or silently impute data. Missing values stay `None`/`null` and are surfaced (see `data_quality`, `available` flags).
+- Keep four categories distinct in code, API and UI: **actual results**, **model predictions**, **simulations**, **hypothetical scenarios**.
+- Features for a prediction may only use information available before the predicted session (no leakage).
+- Never commit `backend/cache/`, `fastf1_cache`, `scratchpad/`, or proprietary Formula1 font files.
+
+## Git safety
+
+- Never push to `main`, never force-push, never merge a PR, never discard changes you did not make. Commit/push/open PRs only when the user asks.
+- Ask before destructive or externally visible actions (branch deletion, `reset --hard`, PR comments, releases).
+
+## Agent team (`.claude/agents/`)
+
+The main session is the orchestrator: break work down, delegate to **one owner per file area**, run independent read-only work in parallel, then verify and consolidate. Handle small tasks directly — do not spawn agents for trivial edits or a single file read. Full guide: `docs/agent-architecture.md`.
+
+| Agent | Model | Owns |
+|---|---|---|
+| `architecture` | opus | cross-cutting design, ADRs (read-only) |
+| `ui-ux` | sonnet | `frontend/src/**`, Tailwind/CSS |
+| `backend-engineer` | sonnet | `main.py`, `api/`, `models/schemas.py` + TS contract mirror |
+| `data-engineer` | sonnet | `data/openf1.py`, caching, data validation |
+| `machine-learning` | opus | `ml/features.py`, XGBoost part of `predictor.py`, `scripts/train_model.py` |
+| `prediction-strategy` | opus | baseline/Monte-Carlo part of `predictor.py`, strategy & simulation logic |
+| `f1-domain-expert` | sonnet | F1 rules/realism review (read-only) |
+| `qa-testing` | sonnet | verification, test code once a framework is approved |
+| `code-reviewer` | sonnet | independent review (read-only) |
+| `documentation` | haiku | `README.md`, `docs/**` |
+
+`predictor.py` is shared by `machine-learning` and `prediction-strategy` — never edit it with both at once.
+
+Skills: `/feature-development`, `/ml-experiment`, `/race-analysis`, `/release-review`.

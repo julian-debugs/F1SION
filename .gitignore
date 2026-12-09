@@ -49,7 +49,9 @@ frontend/build/
 .DS_Store
 .idea/
 .vscode/
-.claude/
+.claude/*
+!.claude/agents/
+!.claude/skills/
 *.swp
 *.swo
 .env
