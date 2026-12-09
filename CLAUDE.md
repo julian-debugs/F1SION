@@ -1,45 +1,54 @@
 # F1SION — Project Instructions
 
-F1 analytics, prediction and simulation platform: qualifying playback on an interactive circuit map, real-telemetry HUD, and race predictions (deterministic baseline / optional XGBoost + Monte-Carlo). The code is the source of truth; the README diagram is partly aspirational (see "Verified facts").
+F1 analytics, prediction and simulation platform: qualifying playback on an interactive circuit map, real-telemetry HUD, and race predictions (deterministic baseline, optional XGBoost artifact, Monte-Carlo). The code is the source of truth.
 
 ## Stack (verified)
 
-- **Backend** — Python 3.12, FastAPI, Pydantic v2, httpx, pandas/numpy, scikit-learn, XGBoost. Venv at `backend/.venv`.
-- **Frontend** — React 18, TypeScript 5 (`strict`, `noUnusedLocals`), Vite 8, Tailwind 3.4, lucide-react. Vite proxies `/api` → `127.0.0.1:8000`.
+- **Backend** — Python 3.12, FastAPI, Pydantic v2, httpx, pandas/numpy, scikit-learn, XGBoost. Venv at `backend/.venv`. Tests: pytest + pytest-asyncio.
+- **Frontend** — React 18, TypeScript 5 (`strict`, `noUnusedLocals`), Vite 8, Tailwind 3.4, lucide-react. Vite proxies `/api` → `127.0.0.1:8000`. Tests: vitest.
 - **Data** — OpenF1 REST via `backend/app/data/openf1.py` (async client, JSON disk cache in `backend/cache/openf1/`, retry on 429/5xx).
 
 ## Layout
 
 ```
-backend/app/main.py            FastAPI app + CORS
-backend/app/api/routes.py      all /api endpoints (sessions, track, drivers, lap, trajectory, laps, predictions/race, shutdown)
+backend/app/main.py            FastAPI app + CORS (origins from config)
+backend/app/config.py          env-driven settings: CORS origins, shutdown guard flag
+backend/app/api/routes.py      all /api endpoints (sessions, track, drivers, lap, trajectory, laps, predictions/race, health, shutdown)
 backend/app/models/schemas.py  Pydantic response contracts
 backend/app/data/openf1.py     OpenF1 client + cache
 backend/app/ml/features.py     weekend feature bundle (pace, long-run, grid, track history, form, weather)
 backend/app/ml/predictor.py    baseline pace-index, optional XGBoost, Monte-Carlo, predict_race
 backend/scripts/               train_model.py (XGBoost artifact), explore_f1.py (FastF1 exploration)
+backend/tests/                 pytest suite (conftest blocks network access)
 frontend/src/App.tsx           dashboard shell (tabs: qualifying / predictions)
 frontend/src/components/       CircuitMap, PredictionsPanel, Leaderboard, Header, ErrorBoundary
 frontend/src/services/api.ts   typed fetch client
 frontend/src/types/f1.ts       TS mirror of the backend schemas
+frontend/src/utils/            helpers with vitest tests (*.test.ts)
+run_dev.sh / stop.sh          dev runner and stopper; PID file .run/f1sion.pid
 ```
 
 ## Verified facts (2026-12-09 — re-check before relying on them)
 
-- **No test framework exists** (no pytest, vitest, eslint, ruff). Do not claim tests passed. Adding one is a dependency change → ask the user first.
+- **Tests exist**: pytest (`backend/tests`, config `backend/pytest.ini`, dev deps `backend/requirements-dev.txt`) and vitest (`frontend/src/**/*.test.{ts,tsx}`). No eslint or ruff is configured. Do not claim checks passed unless you ran them in this session. Adding a framework or linter is a dependency change → ask the user first.
+- **Sprint trap**: select sessions by `session_name` (`Race`, `Qualifying`), never by `session_type` alone. OpenF1 labels Sprint sessions `session_type` "Race". Note that `/api/sessions?session_type=` filters on `session_name`.
 - **FastF1 is not used at runtime** — only in `scripts/explore_f1.py`. The app depends on OpenF1 alone.
 - **No trained artifact** at `backend/app/ml/artifacts/race_model.pkl` → `/api/predictions/race` serves the deterministic baseline.
 - `MONTE_CARLO_SEED` is fixed on purpose (reproducible responses). Do not "fix" it.
 
-## Checks (what actually exists)
+## Checks
 
 ```bash
+cd backend && .venv/bin/python -m pytest -q                   # backend tests (no live OpenF1 calls)
+cd frontend && npm test                                       # vitest
 cd frontend && npm run build                                  # tsc type-check + vite build
-cd backend && .venv/bin/python -c "import app.main"            # backend import smoke test
-cd backend && .venv/bin/python -m compileall -q app scripts    # syntax check
+cd backend && .venv/bin/python -c "import app.main"           # backend import smoke test
+cd backend && .venv/bin/python -m compileall -q app scripts   # syntax check
 ```
 
-Running servers: `./run_dev.sh` (backend :8000, frontend :5173). **Caution:** `run_dev.sh`/`stop.sh` run `pkill -f vite`, which kills every Vite process on the machine, and `POST /api/shutdown` terminates the backend. Never call them without asking. Run uvicorn directly if a server is needed.
+Use `.venv/bin/python -m <tool>`, not `.venv/bin/<tool>`: the console-script shebangs in the venv are stale.
+
+Running servers: `./run_dev.sh` (backend :8000, frontend :5173). It records its PIDs in `.run/f1sion.pid`; `./stop.sh`, Ctrl+C or the header STOP button stop only those recorded processes. Nothing is killed by name (`pkill -f` is no longer used). `POST /api/shutdown` is active only when the backend has `F1SION_ALLOW_SHUTDOWN=1` (set by `run_dev.sh`). It needs a loopback client, header `X-F1SION-Action: shutdown`, and an allowed `Origin` if one is sent, then signals the supervisor PID. Do not run `stop.sh` or call `/api/shutdown` against a session the user is using without asking. For ad-hoc backend work, run uvicorn directly.
 
 ## Conventions
 
@@ -73,7 +82,7 @@ The main session is the orchestrator: break work down, delegate to **one owner p
 | `machine-learning` | opus | `ml/features.py`, XGBoost part of `predictor.py`, `scripts/train_model.py` |
 | `prediction-strategy` | opus | baseline/Monte-Carlo part of `predictor.py`, strategy & simulation logic |
 | `f1-domain-expert` | sonnet | F1 rules/realism review (read-only) |
-| `qa-testing` | sonnet | verification, test code once a framework is approved |
+| `qa-testing` | sonnet | verification, test code (pytest, vitest) |
 | `code-reviewer` | sonnet | independent review (read-only) |
 | `documentation` | haiku | `README.md`, `docs/**` |
 

@@ -24,7 +24,7 @@ You are the backend engineer of F1SION. Read `CLAUDE.md` first.
 ## Boundaries
 - Do not modify `data/openf1.py` internals (data-engineer) or the ML/prediction logic (machine-learning / prediction-strategy). Request interfaces from them.
 - No new dependencies without user approval via the orchestrator.
-- Do not start servers with `run_dev.sh` (it pkills every vite process). If a live check is needed: `cd backend && .venv/bin/python -m uvicorn app.main:app --port 8000` in the background, then curl, then stop that PID only.
+- Do not start servers with `run_dev.sh` unless the orchestrator asks (it records its PIDs in `.run/f1sion.pid`; stop it only with `./stop.sh`). If a live check is needed: `cd backend && .venv/bin/python -m uvicorn app.main:app --port 8000` in the background, then curl, then stop that PID only.
 
 ## Quality bar
 - `cd backend && .venv/bin/python -c "import app.main"` succeeds and `.venv/bin/python -m compileall -q app` is clean.

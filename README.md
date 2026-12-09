@@ -60,17 +60,15 @@ This project is licensed under the **MIT License** - see the [LICENSE](LICENSE) 
 flowchart TD
     subgraph DataSources["Data Ingestion"]
         F1["OpenF1 REST API & Telemetry"]
-        FastF1["FastF1 Live Timing Mirror"]
     end
 
     subgraph Backend["Python Backend (FastAPI)"]
         Cache[("Disk Cache\n(JSON)")]
         Client["OpenF1 Async Client\n(Normalized Coordinates & Timings)"]
-        ML["Machine Learning Engine\n(Quali & Race Predictions)"]
+        ML["Race Prediction Engine\n(baseline or optional XGBoost + Monte-Carlo)"]
         API["REST API Endpoints"]
-        
+
         F1 --> Client
-        FastF1 --> Client
         Client <--> Cache
         Client --> API
         Client --> ML
@@ -81,12 +79,14 @@ flowchart TD
         Map["CircuitMap (SVG + Canvas)\n60 FPS Interpolation"]
         Grid["Driver Grid & Livery Leaderboard"]
         Preds["ML Prediction Panels"]
-        
+
         API --> Map
         API --> Grid
         API --> Preds
     end
 ```
+
+The running app reads only the OpenF1 API. FastF1 is used solely by the exploration script `backend/scripts/explore_f1.py`, outside the request path.
 
 ---
 
@@ -97,11 +97,22 @@ flowchart TD
 - **Node.js 18+** & `npm`
 
 ### 1. Run Development Servers
-You can start both the FastAPI backend and Vite frontend simultaneously:
+Install the backend and frontend dependencies first (see below), then start both servers:
 
 ```bash
 ./run_dev.sh
 ```
+
+`run_dev.sh` starts uvicorn on `127.0.0.1:8000` and Vite on `localhost:5173` (strict port). It needs `backend/.venv` and `frontend/node_modules` to exist, uses `lsof` to check ports, and opens the browser unless `F1SION_NO_BROWSER=1`. It refuses to start if ports 8000 or 5173 are in use and never kills processes it did not start. Each session records its PIDs and their start times in `.run/f1sion.pid`, and `stop.sh` signals only processes that still match that record. Stop with Ctrl+C, the STOP button in the header, or `./stop.sh` from another terminal.
+
+The STOP button and `POST /api/shutdown` exist only in a session started by `run_dev.sh`. Running uvicorn yourself leaves shutdown disabled.
+
+| Variable | Set by | Effect |
+|---|---|---|
+| `F1SION_ALLOW_SHUTDOWN` | `run_dev.sh` (`1`) | Enables `POST /api/shutdown`. Only the exact value `1` counts. `GET /api/health` reports the result as `shutdown_enabled`. |
+| `F1SION_SUPERVISOR_PID` | `run_dev.sh` | PID that a shutdown signals; the runner's trap then stops backend and Vite. If it is missing or not running, only the backend stops. |
+| `F1SION_CORS_ORIGINS` | you (optional) | Comma-separated allowed browser origins. Default: `http://localhost:5173,http://127.0.0.1:5173`. `*` is ignored. |
+| `F1SION_NO_BROWSER` | you (optional) | `1` skips opening the browser in `run_dev.sh`. |
 
 Or start them individually:
 
@@ -125,6 +136,26 @@ npm run dev
 
 ---
 
+## 🧪 Testing
+
+Backend (pytest), from an activated `backend/.venv`:
+
+```bash
+pip install -r requirements-dev.txt   # once
+python -m pytest -q
+```
+
+Frontend (vitest):
+
+```bash
+cd frontend
+npm test
+```
+
+The test suites never call the live OpenF1 API: `backend/tests/conftest.py` makes any outbound httpx request fail. Backend tests cover the shutdown guard, health flag and CORS policy, among other areas. Frontend tests live in `frontend/src/**/*.test.ts(x)`. Type check and build: `npm run build`.
+
+---
+
 ## 📁 Repository Structure
 
 ```text
@@ -132,13 +163,17 @@ f1sion/
 ├── backend/
 │   ├── app/
 │   │   ├── api/             # FastAPI REST route definitions
-│   │   ├── data/            # OpenF1 & telemetry extraction client
-│   │   ├── ml/              # Model training, feature pipelines & inference
+│   │   ├── data/            # OpenF1 client and disk cache
+│   │   ├── ml/              # Weekend features, race predictor (baseline / XGBoost, Monte-Carlo)
 │   │   ├── models/          # Pydantic schemas and data contracts
+│   │   ├── config.py        # F1SION_* environment settings (CORS origins, shutdown flag)
 │   │   └── main.py          # ASGI application entrypoint
-│   ├── cache/               # Local cache for instant (<10ms) responses
-│   ├── scripts/             # Data exploration & model validation scripts
-│   └── requirements.txt     # Python dependencies
+│   ├── cache/               # Local OpenF1 cache (git-ignored)
+│   ├── scripts/             # train_model.py, explore_f1.py (FastF1 exploration)
+│   ├── tests/               # pytest suite (network access blocked)
+│   ├── pytest.ini           # pytest configuration
+│   ├── requirements.txt     # Python runtime dependencies
+│   └── requirements-dev.txt # adds pytest and pytest-asyncio
 │
 ├── frontend/
 │   ├── public/
@@ -147,13 +182,16 @@ f1sion/
 │   │   ├── components/      # CircuitMap, Leaderboard, Header, ErrorBoundary
 │   │   ├── services/        # Typed API clients
 │   │   ├── types/           # TypeScript data interfaces
+│   │   ├── utils/           # Helper functions (with *.test.ts files)
 │   │   ├── App.tsx          # Main dashboard container
 │   │   └── main.tsx         # React root
 │   ├── package.json
 │   ├── tailwind.config.js   # Custom F1 dark-mode theme
-│   └── vite.config.ts       # Reverse proxy configuration
+│   └── vite.config.ts       # Reverse proxy and vitest configuration
 │
+├── .run/                    # PID file of the running session (git-ignored)
 ├── run_dev.sh               # One-click dual-server launcher
+├── stop.sh                  # Stops only the processes recorded by run_dev.sh
 └── README.md
 ```
 
