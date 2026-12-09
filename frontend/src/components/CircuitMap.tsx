@@ -1,6 +1,8 @@
 import React, { useMemo, useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { TrackLayout, Driver, DriverLap, DriverTrajectory } from '../types/f1';
-import { Play, Pause, RotateCcw, FastForward, Compass, Pin, AlertTriangle } from 'lucide-react';
+import { Play, Pause, RotateCcw, FastForward, Compass, PinOff, AlertTriangle } from 'lucide-react';
+import { Panel } from './ui/Panel';
+import { HEADING, ICON, LIVERY_DEFAULT, T_CAPTION, T_TITLE } from './detailStyles';
 import { cleanHeadshotUrl, formatDriverName, formatTimeMMSS, sectorTiming, SectorTiming } from '../utils/driver';
 
 interface CircuitMapProps {
@@ -67,6 +69,12 @@ interface TimedPathPoint extends PathPoint {
 }
 
 type LapPosition = { x: number; y: number } | null;
+
+// Driver card geometry and motion (stage pixels / ms)
+const CARD_W = 240;
+const CARD_EXIT_MS = 130; // keep in step with .popover-card exit transition
+const CARD_MARGIN = 8; // minimum distance to the stage edge
+const CARD_HYSTERESIS = 24; // extra room needed before flipping back to the preferred side
 
 // Computes the car position for a lap-time fraction. Uses the driver's real
 // timestamped trajectory when available (fast on straights, slow in corners)
@@ -144,6 +152,12 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
   const [isHoveringCar, setIsHoveringCar] = useState<boolean>(false);
   const [isPinned, setIsPinned] = useState<boolean>(false);
+  // Card stays mounted through its exit transition: mounted = in the DOM,
+  // shown = data-open (drives the fade/scale)
+  const [cardMounted, setCardMounted] = useState<boolean>(false);
+  const [cardShown, setCardShown] = useState<boolean>(false);
+  // Hint is only useful until the user has pinned once
+  const [hasPinnedOnce, setHasPinnedOnce] = useState<boolean>(false);
   const [isScrubbing, setIsScrubbing] = useState<boolean>(false);
   // Track completed sector times (don't reset when sector changes)
   const [sectorTimes, setSectorTimes] = useState<{s1?: number, s2?: number, s3?: number}>({});
@@ -155,6 +169,9 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
   const sectorTimesRef = useRef<{s1?: number, s2?: number, s3?: number}>({});
   const carGroupRef = useRef<SVGGElement | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const cardInnerRef = useRef<HTMLDivElement | null>(null);
+  // Current card side, kept across frames for flip hysteresis
+  const cardSideRef = useRef({ right: true, above: true });
   const observerRef = useRef<ResizeObserver | null>(null);
   const playheadFillRef = useRef<HTMLDivElement | null>(null);
   const playheadThumbRef = useRef<HTMLDivElement | null>(null);
@@ -460,13 +477,16 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
 
       carGroupRef.current?.setAttribute('transform', `translate(${pos.x}, ${pos.y})`);
 
-      // Card placement in stage pixels: ahead of the SVG's letterboxing (the
-      // svg scales uniformly inside its container). Prefer the right side of
-      // the car, flip to the left near the right edge, then clamp inside the
-      // stage — so it never covers the marker and never leaves the screen.
+      // Card placement in stage pixels (the svg scales uniformly inside the
+      // stage, so map through its letterboxing). The card sits at a fixed
+      // offset from the dot, preferring right/above. When it would overflow
+      // the stage it flips to the other side instead of sliding; a side is
+      // only given up when it stops fitting and only taken back once it fits
+      // with CARD_HYSTERESIS to spare, so it cannot flicker at the boundary.
+      // The wrapper's CSS transition low-pass filters the per-frame motion.
       if (cardRef.current && stageSizeRef.current.w > 0 && stageSizeRef.current.h > 0) {
-        const w = cardSizeRef.current.w || 240;
-        const h = cardSizeRef.current.h || 170;
+        const w = cardSizeRef.current.w || CARD_W;
+        const h = cardSizeRef.current.h || 96;
         const stageW = stageSizeRef.current.w;
         const stageH = stageSizeRef.current.h;
 
@@ -476,23 +496,41 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
         const carX = originX + pos.x * scale;
         const carY = originY + pos.y * scale;
 
-        const CLEAR = 26;  // pulse ring radius ~22px
-        const GAP = 16;    // breathing room between marker and card edge
-        const MARGIN = 8;  // stage edge padding
+        const dx = 14;
+        // Clears the pulse ring and the acronym pill above/below the dot
+        const dy = Math.max(26, 22 * scale + 4);
+        const side = cardSideRef.current;
 
-        let left = carX + CLEAR + GAP;
-        if (left + w > stageW - MARGIN) {
-          left = carX - CLEAR - GAP - w;
+        const rightFits = carX + dx + w <= stageW - CARD_MARGIN;
+        const rightFitsRoomy = carX + dx + w <= stageW - CARD_MARGIN - CARD_HYSTERESIS;
+        const leftFits = carX - dx - w >= CARD_MARGIN;
+        const right = side.right ? rightFits || !leftFits : rightFitsRoomy || !leftFits;
+
+        const aboveFits = carY - dy - h >= CARD_MARGIN;
+        const aboveFitsRoomy = carY - dy - h >= CARD_MARGIN + CARD_HYSTERESIS;
+        const belowFits = carY + dy + h <= stageH - CARD_MARGIN;
+        const above = side.above ? aboveFits || !belowFits : aboveFitsRoomy || !belowFits;
+
+        if (right !== side.right || above !== side.above) {
+          side.right = right;
+          side.above = above;
+          if (cardInnerRef.current) {
+            cardInnerRef.current.style.setProperty('--enter-y', above ? '4px' : '-4px');
+            cardInnerRef.current.style.transformOrigin = `${right ? 'left' : 'right'} ${above ? 'bottom' : 'top'}`;
+          }
         }
-        left = Math.min(Math.max(left, MARGIN), Math.max(MARGIN, stageW - w - MARGIN));
 
+        // Last-resort clamp only for stages smaller than the card itself
+        const left = Math.min(
+          Math.max(right ? carX + dx : carX - dx - w, CARD_MARGIN),
+          Math.max(CARD_MARGIN, stageW - w - CARD_MARGIN)
+        );
         const top = Math.min(
-          Math.max(carY, h / 2 + MARGIN),
-          stageH - h / 2 - MARGIN
+          Math.max(above ? carY - dy - h : carY + dy, CARD_MARGIN),
+          Math.max(CARD_MARGIN, stageH - h - CARD_MARGIN)
         );
 
-        cardRef.current.style.left = `${Math.round(left)}px`;
-        cardRef.current.style.top = `${Math.round(top)}px`;
+        cardRef.current.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
       }
 
       if (trailRef.current && trail) {
@@ -588,15 +626,53 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
   // Keep car/card/playhead positioned before paint whenever data changes
   // (mount, driver switch, lap duration change) or the card mounts mid-pause
   useLayoutEffect(() => {
-    // Measure the freshly mounted card so placement knows its real size
-    if (cardRef.current) {
-      cardSizeRef.current = {
-        w: cardRef.current.offsetWidth,
-        h: cardRef.current.offsetHeight,
-      };
+    const card = cardRef.current;
+    if (card) {
+      // Measure the freshly mounted card so placement knows its real size
+      cardSizeRef.current = { w: card.offsetWidth, h: card.offsetHeight };
+      // Place without the glide so a new card does not slide in from (0,0)
+      card.style.transition = 'none';
     }
     applyPosition(progressRef.current);
-  }, [applyPosition, isHoveringCar, isPinned]);
+    if (card) {
+      void card.offsetWidth; // flush the un-transitioned position
+      card.style.transition = '';
+    }
+  }, [applyPosition, cardMounted]);
+
+  // Card lifecycle: mount, then flip data-open on the next frames so the
+  // enter transition runs; on exit fade first, unmount after the transition.
+  const wantCard = isHoveringCar || isPinned;
+  useEffect(() => {
+    if (wantCard) {
+      setCardMounted(true);
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setCardShown(true));
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
+    }
+    setCardShown(false);
+    const timer = window.setTimeout(() => {
+      setCardMounted(false);
+      cardSideRef.current = { right: true, above: true };
+    }, CARD_EXIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [wantCard]);
+
+  // Remember that the user has found the pin interaction; Esc releases it
+  useEffect(() => {
+    if (!isPinned) return;
+    setHasPinnedOnce(true);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsPinned(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPinned]);
 
   // Real-time animation loop using requestAnimationFrame.
   // Advances the exact progress in a ref and paints via applyPosition every
@@ -763,61 +839,59 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
 
 
 
-  const driverColor = selectedDriver?.team_colour || '#E10600';
+  const driverColor = selectedDriver?.team_colour || LIVERY_DEFAULT;
 
   if (error) {
     return (
-      <div className="flex h-full min-h-[500px] w-full items-center justify-center rounded-2xl border border-white/[0.08] bg-black/40 backdrop-blur-xl">
+      <Panel className="flex h-full min-h-[500px] w-full items-center justify-center">
         <div className="flex flex-col items-center gap-3">
           <div className="relative flex items-center justify-center">
-            <AlertTriangle className="h-8 w-8 text-yellow-500" />
+            <AlertTriangle className="h-8 w-8 text-amber-400" />
           </div>
-          <span className="text-xs font-mono tracking-widest text-zinc-400 uppercase text-center max-w-[300px]">
+          <span className="text-body text-zinc-300 text-center max-w-[300px]">
             {error}
           </span>
         </div>
-      </div>
+      </Panel>
     );
   }
 
   if (!layout) {
     return (
-      <div className="flex h-full min-h-[500px] w-full items-center justify-center rounded-2xl border border-white/[0.08] bg-black/40 backdrop-blur-xl">
+      <Panel className="flex h-full min-h-[500px] w-full items-center justify-center">
         <div className="flex flex-col items-center gap-3">
           <div className="relative flex items-center justify-center">
-            <div className="h-8 w-8 rounded-full border-2 border-red-500 border-t-transparent animate-spin" />
+            <div className="h-8 w-8 rounded-full border-2 border-zinc-300 border-t-transparent animate-spin" />
           </div>
-          <span className="text-xs font-mono tracking-widest text-zinc-400 uppercase">
-            LOADING CIRCUIT TELEMETRY...
-          </span>
+          <span className={T_TITLE}>Loading circuit telemetry…</span>
         </div>
-      </div>
+      </Panel>
     );
   }
 
   return (
-    <div className="relative flex flex-col h-full w-full overflow-hidden rounded-2xl border border-white/[0.08] bg-gradient-to-b from-white/[0.04] to-black/60 shadow-[0_16px_40px_rgba(0,0,0,0.5)] backdrop-blur-xl">
+    <Panel className="relative flex flex-col h-full w-full overflow-hidden">
       {/* Circuit Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.06] px-6 py-3.5 bg-white/[0.02]">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-white/[0.07] px-4 py-2 bg-white/[0.02]">
         <div className="flex items-center gap-3">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-red-600/20 text-red-500 border border-red-500/30">
-            <Compass size={18} />
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.07] bg-white/[0.04] text-zinc-300">
+            <Compass size={ICON.md} />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-base font-extrabold tracking-wide text-white uppercase">
+              <h2 className={HEADING}>
                 {circuitName}
               </h2>
-              <span className="text-xs font-mono text-zinc-400">
+              <span className="text-body text-zinc-400">
                 {countryName ? `• ${countryName}` : ''}
               </span>
             </div>
-            <div className="flex items-center gap-3 text-[11px] font-mono text-zinc-400">
-              <span>LAP BENCHMARK: <strong className="text-zinc-200">{formatTimeMMSS(totalLapDuration)}</strong></span>
+            <div className="flex items-center gap-3 text-caption text-zinc-400">
+              <span>Lap benchmark: <strong className="font-mono tabular-nums font-semibold text-zinc-200">{formatTimeMMSS(totalLapDuration)}</strong></span>
               <span>•</span>
               <span className="flex items-center gap-1.5">
-                ACTIVE SECTOR:
-                <span className="font-bold px-1.5 py-px rounded text-[10px] border border-white/[0.25] bg-white/[0.06] text-white">
+                Active sector:
+                <span className="font-mono tabular-nums font-semibold px-1.5 py-px rounded text-caption border border-white/[0.2] bg-white/[0.04] text-white">
                   SECTOR {currentSector}
                 </span>
               </span>
@@ -826,18 +900,18 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
         </div>
 
         {/* Live Sector Split Badges */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {/* Sector 1 split */}
-          <div className={`flex flex-col px-3 py-1 rounded-lg border transition-all ${
+          <div className={`flex items-baseline gap-1.5 px-2 py-0.5 rounded-md border transition-[background-color,border-color,opacity] ${
             currentSector === 1
-              ? 'bg-white/[0.08] border-white/[0.25]'
+              ? 'bg-white/[0.08] border-white/[0.2]'
               : safeProgress > s1Fraction
-              ? 'bg-white/[0.04] border-white/[0.08]'
-              : 'bg-black/30 border-white/[0.04] opacity-50'
+              ? 'bg-white/[0.04] border-white/[0.07]'
+              : 'bg-black/30 border-white/[0.07] opacity-50'
           }`}>
-            <span className="text-[9px] font-mono font-bold text-zinc-400">SECTOR 1</span>
+            <span className="text-caption font-semibold text-zinc-400">S1</span>
             <span
-              className="text-xs font-mono font-bold"
+              className="text-title font-mono tabular-nums font-semibold"
               style={{ color: safeProgress > s1Fraction ? timingColor(timing[0]) : '#ffffff' }}
             >
               {safeProgress > s1Fraction ? formatTimeMMSS(s1Time) : currentSector === 1 ? formatTimeMMSS(currentLapTime) : '--.---'}
@@ -845,16 +919,16 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
           </div>
 
           {/* Sector 2 split */}
-          <div className={`flex flex-col px-3 py-1 rounded-lg border transition-all ${
+          <div className={`flex items-baseline gap-1.5 px-2 py-0.5 rounded-md border transition-[background-color,border-color,opacity] ${
             currentSector === 2
-              ? 'bg-white/[0.08] border-white/[0.25]'
+              ? 'bg-white/[0.08] border-white/[0.2]'
               : safeProgress > s2Fraction
-              ? 'bg-white/[0.04] border-white/[0.08]'
-              : 'bg-black/30 border-white/[0.04] opacity-50'
+              ? 'bg-white/[0.04] border-white/[0.07]'
+              : 'bg-black/30 border-white/[0.07] opacity-50'
           }`}>
-            <span className="text-[9px] font-mono font-bold text-zinc-400">SECTOR 2</span>
+            <span className="text-caption font-semibold text-zinc-400">S2</span>
             <span
-              className="text-xs font-mono font-bold"
+              className="text-title font-mono tabular-nums font-semibold"
               style={{ color: safeProgress > s2Fraction ? timingColor(timing[1]) : '#ffffff' }}
             >
               {safeProgress > s2Fraction ? formatTimeMMSS(s2Time) : currentSector === 2 ? formatTimeMMSS(currentLapTime - s1Time) : '--.---'}
@@ -862,16 +936,16 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
           </div>
 
           {/* Sector 3 split */}
-          <div className={`flex flex-col px-3 py-1 rounded-lg border transition-all ${
+          <div className={`flex items-baseline gap-1.5 px-2 py-0.5 rounded-md border transition-[background-color,border-color,opacity] ${
             currentSector === 3
-              ? 'bg-white/[0.08] border-white/[0.25]'
+              ? 'bg-white/[0.08] border-white/[0.2]'
               : safeProgress >= 0.99
-              ? 'bg-white/[0.04] border-white/[0.08]'
-              : 'bg-black/30 border-white/[0.04] opacity-50'
+              ? 'bg-white/[0.04] border-white/[0.07]'
+              : 'bg-black/30 border-white/[0.07] opacity-50'
           }`}>
-            <span className="text-[9px] font-mono font-bold text-zinc-400">SECTOR 3</span>
+            <span className="text-caption font-semibold text-zinc-400">S3</span>
             <span
-              className="text-xs font-mono font-bold"
+              className="text-title font-mono tabular-nums font-semibold"
               style={{ color: safeProgress >= 0.99 ? timingColor(timing[2]) : '#ffffff' }}
             >
               {safeProgress >= 0.99 ? formatTimeMMSS(s3Time) : currentSector === 3 ? formatTimeMMSS(currentLapTime - s1Time - s2Time) : '--.---'}
@@ -883,7 +957,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
       {/* Main SVG Track Canvas */}
       <div
         ref={measureStage}
-        className="circuit-stage relative flex-1 flex items-center justify-center p-2 overflow-hidden"
+        className="circuit-stage relative flex-1 min-h-0 flex items-center justify-center p-1 overflow-hidden"
       >
         <div className="circuit-grid pointer-events-none absolute inset-0" />
         <svg
@@ -972,134 +1046,107 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
           )}
         </svg>
 
-        {/* Hover Popover: Apple Liquid Glass Driver Card */}
-        {uiCarPos && (isHoveringCar || isPinned) && (
+        {/* Driver card: compact translucent popover. Hover = pointer-events-none
+            so it never blocks the dot; pinned = only the header is interactive.
+            Mounted through the exit transition (see cardMounted/cardShown). */}
+        {uiCarPos && cardMounted && (
           <div
             ref={cardRef}
-            className="absolute z-30 pointer-events-none"
-            style={{ transform: 'translateY(-50%)' }}
+            className="popover-pos absolute left-0 top-0 z-30 pointer-events-none"
+            style={{ width: CARD_W }}
           >
-            {/* Liquid Glass card — layered frosted glass with coloured tint */}
             <div
-              className="relative flex items-center gap-3 p-3 rounded-2xl min-w-[220px] overflow-hidden"
-              style={{
-                background: `linear-gradient(135deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.06) 100%)`,
-                backdropFilter: 'blur(20px) saturate(180%)',
-                WebkitBackdropFilter: 'blur(20px) saturate(180%)',
-                border: `1px solid rgba(255,255,255,0.22)`,
-                boxShadow: `0 8px 32px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.18), 0 0 0 1px rgba(0,0,0,0.12)`,
-              }}
+              ref={cardInnerRef}
+              data-open={cardShown}
+              className="popover-card glass-popover rounded-xl p-2.5"
+              style={{ '--livery': driverColor } as React.CSSProperties}
             >
-              {/* Subtle colour tint from team livery */}
-              <div
-                className="pointer-events-none absolute inset-0 rounded-2xl"
-                style={{
-                  background: `radial-gradient(ellipse at 20% 50%, ${driverColor}22 0%, transparent 65%)`,
-                }}
-              />
-              {/* Specular highlight streak */}
-              <div
-                className="pointer-events-none absolute top-0 left-3 right-3 h-px"
-                style={{ background: 'linear-gradient(90deg, transparent, rgba(255,255,255,0.5), transparent)' }}
-              />
+              {/* Header: headshot, identity, pin control */}
+              <div className={`flex items-center gap-2 ${isPinned ? 'pointer-events-auto' : ''}`}>
+                <div
+                  className="relative h-9 w-9 rounded-lg overflow-hidden shrink-0"
+                  style={{ border: '1px solid rgba(255,255,255,0.25)', boxShadow: `0 0 0 1px ${driverColor}50` }}
+                >
+                  {cleanHeadshotUrl(selectedDriver?.headshot_url, selectedDriver?.driver_number) ? (
+                    <img
+                      src={cleanHeadshotUrl(selectedDriver?.headshot_url, selectedDriver?.driver_number)}
+                      alt={formatDriverName(selectedDriver?.full_name, selectedDriver?.broadcast_name)}
+                      className="h-full w-full object-cover object-top scale-[1.3] origin-top"
+                      onError={(e) => {
+                        (e.target as HTMLElement).style.display = 'none';
+                      }}
+                    />
+                  ) : (
+                    <div
+                      className="h-full w-full flex items-center justify-center text-caption text-white"
+                      style={{ background: `${driverColor}30`, fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif' }}
+                    >
+                      {selectedDriver?.name_acronym}
+                    </div>
+                  )}
+                </div>
 
-              {/* Driver headshot */}
-              <div
-                className="relative h-12 w-12 rounded-xl overflow-hidden shrink-0"
-                style={{
-                  border: `1.5px solid rgba(255,255,255,0.25)`,
-                  boxShadow: `0 0 0 1px ${driverColor}50`,
-                }}
-              >
-                {cleanHeadshotUrl(selectedDriver?.headshot_url, selectedDriver?.driver_number) ? (
-                  <img
-                    src={cleanHeadshotUrl(selectedDriver?.headshot_url, selectedDriver?.driver_number)}
-                    alt={selectedDriver?.broadcast_name}
-                    className="h-full w-full object-cover object-top scale-[1.3] origin-top"
-                    onError={(e) => {
-                      (e.target as HTMLElement).style.display = 'none';
-                    }}
-                  />
-                ) : (
-                  <div
-                    className="h-full w-full flex items-center justify-center text-[11px] text-white"
-                    style={{ background: `${driverColor}30`, fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif' }}
-                  >
-                    {selectedDriver?.name_acronym}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-body text-white leading-tight" style={{ fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif' }}>
+                      {selectedDriver?.name_acronym}
+                    </span>
+                    <span
+                      className="text-caption font-mono tabular-nums font-semibold px-1 rounded"
+                      style={{ backgroundColor: `${driverColor}30`, color: driverColor, border: `1px solid ${driverColor}50` }}
+                    >
+                      #{selectedDriver?.driver_number}
+                    </span>
                   </div>
+                  <p className={`${T_CAPTION} truncate`}>{selectedDriver?.team_name}</p>
+                </div>
+
+                {isPinned && (
+                  <button
+                    type="button"
+                    aria-label="Unpin driver card"
+                    title="Unpin (Esc)"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setIsPinned(false);
+                    }}
+                    className="glass-control -my-1 -mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                  >
+                    <PinOff size={ICON.md} aria-hidden="true" />
+                  </button>
                 )}
               </div>
 
-              {/* Driver info */}
-              <div className="relative space-y-0.5 min-w-0">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="text-xs text-white tracking-wide" style={{ fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif' }}>
-                    {selectedDriver?.name_acronym}
-                  </span>
-                  <span
-                    className="text-[10px] font-mono font-bold px-1.5 py-px rounded-md"
-                    style={{ backgroundColor: `${driverColor}30`, color: driverColor, border: `1px solid ${driverColor}50` }}
-                  >
-                    #{selectedDriver?.driver_number}
-                  </span>
+              {/* Timing grid: running lap + three sectors. Completed sectors keep
+                  their split (timing colour); the live one shows running time. */}
+              <div className="mt-2 grid grid-cols-2 gap-1.5">
+                <div className="flex min-w-0 flex-col rounded-md border border-white/[0.1] bg-black/25 px-2 py-1">
+                  <span className={T_CAPTION}>LAP</span>
+                  <span className="font-mono tabular-nums text-title font-medium leading-tight whitespace-nowrap text-white">{formatTimeMMSS(currentLapTime)}</span>
                 </div>
-                <p className="text-[11px] font-semibold text-white/80 leading-tight">
-                  {formatDriverName(selectedDriver?.full_name, selectedDriver?.broadcast_name)}
-                </p>
-                <p className="text-[9px] text-white/50 truncate max-w-[130px]">
-                  {selectedDriver?.team_name}
-                </p>
-                {/* Overall lap time (running) */}
-                <div className="text-[11px] font-mono font-bold text-white pt-0.5">
-                  {formatTimeMMSS(currentLapTime)}
-                </div>
-                {/* Dynamic sector times display - keep completed times, show running time for current sector */}
-                <div className="flex items-center gap-2 pt-1">
-                  {/* Sector 1 */}
-                  <div className={`flex flex-col px-2 py-1 rounded-lg border transition-all ${
-                    currentSector === 1
-                      ? 'bg-white/[0.08] border-white/[0.2]'
-                      : 'bg-black/30 border-white/[0.08]'
-                  }`}>
-                    <span className="text-[8px] font-mono font-bold text-zinc-400">SECTOR 1</span>
-                    <span
-                      className="text-[10px] font-mono font-bold"
-                      style={{ color: currentSector === 1 ? '#ffffff' : timingColor(timing[0]) }}
+                {([
+                  { n: 1, live: currentLapTime, done: sectorTimes.s1 },
+                  { n: 2, live: currentLapTime - s1Time, done: sectorTimes.s2 },
+                  { n: 3, live: currentLapTime - s1Time - s2Time, done: sectorTimes.s3 },
+                ] as const).map(({ n, live, done }) => {
+                  const active = currentSector === n;
+                  return (
+                    <div
+                      key={n}
+                      className={`flex min-w-0 flex-col rounded-md border px-2 py-1 transition-[background-color,border-color] ${
+                        active ? 'bg-white/[0.1] border-white/[0.28]' : 'bg-black/25 border-white/[0.1]'
+                      }`}
                     >
-                      {currentSector === 1 ? formatTimeMMSS(currentLapTime) : (sectorTimes.s1 ? formatTimeMMSS(sectorTimes.s1) : '--.---')}
-                    </span>
-                  </div>
-                  {/* Sector 2 */}
-                  <div className={`flex flex-col px-2 py-1 rounded-lg border transition-all ${
-                    currentSector === 2
-                      ? 'bg-white/[0.08] border-white/[0.2]'
-                      : 'bg-black/30 border-white/[0.08]'
-                  }`}>
-                    <span className="text-[8px] font-mono font-bold text-zinc-400">SECTOR 2</span>
-                    <span
-                      className="text-[10px] font-mono font-bold"
-                      style={{ color: currentSector === 2 ? '#ffffff' : timingColor(timing[1]) }}
-                    >
-                      {currentSector === 2 ? formatTimeMMSS(currentLapTime - s1Time) : (sectorTimes.s2 ? formatTimeMMSS(sectorTimes.s2) : '--.---')}
-                    </span>
-                  </div>
-                  {/* Sector 3 */}
-                  <div className={`flex flex-col px-2 py-1 rounded-lg border transition-all ${
-                    currentSector === 3
-                      ? 'bg-white/[0.08] border-white/[0.2]'
-                      : 'bg-black/30 border-white/[0.08]'
-                  }`}>
-                    <span className="text-[8px] font-mono font-bold text-zinc-400">SECTOR 3</span>
-                    <span
-                      className="text-[10px] font-mono font-bold"
-                      style={{ color: currentSector === 3 ? '#ffffff' : timingColor(timing[2]) }}
-                    >
-                      {currentSector === 3 ? formatTimeMMSS(currentLapTime - s1Time - s2Time) : (sectorTimes.s3 ? formatTimeMMSS(sectorTimes.s3) : '--.---')}
-                    </span>
-                  </div>
-                </div>
-                {/* Pin indicator icon - top right */}
-                {isPinned && <Pin size={14} className="absolute top-2 right-2 text-white shrink-0" />}
+                      <span className={T_CAPTION} style={active ? { color: '#ffffff' } : undefined}>S{n}</span>
+                      <span
+                        className="font-mono tabular-nums text-title font-medium leading-tight whitespace-nowrap"
+                        style={{ color: active ? '#ffffff' : timingColor(timing[n - 1]) }}
+                      >
+                        {active ? formatTimeMMSS(live) : done ? formatTimeMMSS(done) : '—'}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -1112,14 +1159,14 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
           <div className="pointer-events-none absolute bottom-3 right-4 z-[2] flex select-none items-end gap-3 text-right">
             {/* Pedal bars: fill from the bottom with the live application */}
             <div className="flex h-14 items-end gap-1 pb-5">
-              <div className="relative h-full w-1.5 overflow-hidden rounded-full bg-white/10">
+              <div className="relative h-full w-1.5 overflow-hidden rounded-full bg-white/[0.08]">
                 <div
                   ref={brakeBarRef}
                   className="absolute bottom-0 left-0 right-0 rounded-full bg-[#e10600]"
                   style={{ height: '0%' }}
                 />
               </div>
-              <div className="relative h-full w-1.5 overflow-hidden rounded-full bg-white/10">
+              <div className="relative h-full w-1.5 overflow-hidden rounded-full bg-white/[0.08]">
                 <div
                   ref={throttleBarRef}
                   className="absolute bottom-0 left-0 right-0 rounded-full bg-[#22c55e]"
@@ -1130,7 +1177,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
             <div>
               <div
                 ref={speedKmhRef}
-                className="text-[46px] font-extrabold leading-none text-white"
+                className="text-[46px] font-bold leading-none text-white"
                 style={{
                   fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif',
                   textShadow: '0 2px 14px rgba(0,0,0,0.85), 0 0 3px rgba(0,0,0,0.9)',
@@ -1138,33 +1185,39 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
               >
                 0
               </div>
-              <div className="-mt-0.5 text-[11px] font-mono font-bold tracking-[0.2em] text-zinc-400">
+              <div className="-mt-0.5 text-caption font-semibold text-zinc-400">
                 KM/H
               </div>
-              <div className="mt-1 text-[13px] font-mono font-semibold text-zinc-300">
+              <div className="mt-1 text-body font-mono tabular-nums font-semibold text-zinc-300">
                 <span ref={speedMphRef}>0</span>{' '}
-                <span className="text-[11px] text-zinc-500">MPH</span>
+                <span className="font-sans text-caption text-zinc-400">MPH</span>
               </div>
             </div>
           </div>
         )}
 
-        <div className="pointer-events-none absolute bottom-3 left-4 z-[2] rounded-full border border-white/10 bg-black/50 px-2.5 py-1 text-[10px] font-mono text-zinc-400 backdrop-blur-md">
-          {isPinned ? 'Card pinned · click the car to release' : 'Hover the car · click to pin'}
+        <div
+          aria-hidden={isPinned || hasPinnedOnce}
+          className={`pointer-events-none absolute bottom-3 left-4 z-[2] ${T_CAPTION} transition-opacity duration-300 ${
+            isPinned || hasPinnedOnce ? 'opacity-0' : 'opacity-100'
+          }`}
+          style={{ textShadow: '0 1px 6px rgba(0,0,0,0.9)' }}
+        >
+          Hover the car · click to pin
         </div>
       </div>
 
       {/* Scrubbable Interactive Timeline & Playback Controller */}
-      <div className="border-t border-white/[0.06] bg-black/50 p-4 backdrop-blur-md space-y-3">
+      <div className="border-t border-white/[0.07] bg-black/30 px-4 py-2.5 space-y-2">
         {/* Sector Labels */}
-        <div className="flex justify-between text-[10px] font-mono text-zinc-400">
-          <span className={`flex items-center gap-1 font-bold ${currentSector === 1 ? 'text-white' : 'text-zinc-400'}`}>
+        <div className="flex justify-between gap-2 text-caption text-zinc-400">
+          <span className={`min-w-0 truncate font-semibold ${currentSector === 1 ? 'text-white' : 'text-zinc-400'}`}>
             SECTOR 1 (0:00.000 - {formatTimeMMSS(s1Time)})
           </span>
-          <span className={`flex items-center gap-1 font-bold ${currentSector === 2 ? 'text-white' : 'text-zinc-400'}`}>
+          <span className={`min-w-0 truncate font-semibold ${currentSector === 2 ? 'text-white' : 'text-zinc-400'}`}>
             SECTOR 2 ({formatTimeMMSS(s1Time)} - {formatTimeMMSS(s1Time + s2Time)})
           </span>
-          <span className={`flex items-center gap-1 font-bold ${currentSector === 3 ? 'text-white' : 'text-zinc-400'}`}>
+          <span className={`min-w-0 truncate font-semibold ${currentSector === 3 ? 'text-white' : 'text-zinc-400'}`}>
             SECTOR 3 ({formatTimeMMSS(s1Time + s2Time)} - {formatTimeMMSS(totalLapDuration)})
           </span>
         </div>
@@ -1172,7 +1225,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
         {/* Robust Scrubbing Slider (Native HTML5 Range Input - Never hangs!) */}
         <div className="relative flex items-center w-full">
           {/* Sector Visual Track Background */}
-          <div className="absolute inset-x-0 h-2.5 rounded-full bg-white/[0.05] overflow-hidden border border-white/[0.08] pointer-events-none">
+          <div className="absolute inset-x-0 h-2.5 rounded-full bg-white/[0.04] overflow-hidden border border-white/[0.07] pointer-events-none">
             {/* Progress Fill — painted in the team colour, like the lap itself */}
             <div
               ref={playheadFillRef}
@@ -1235,10 +1288,10 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
           <div className="flex items-center gap-2">
             <button
               onClick={() => setIsPlaying(!isPlaying)}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold text-xs transition-colors active:scale-95"
+              className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-f1-red hover:bg-f1-red-hover text-white font-semibold text-body transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
             >
-              {isPlaying ? <Pause size={14} /> : <Play size={14} />}
-              <span>{isPlaying ? 'PAUSE' : 'PLAY'}</span>
+              {isPlaying ? <Pause size={ICON.md} /> : <Play size={ICON.md} />}
+              <span>{isPlaying ? 'Pause' : 'Play'}</span>
             </button>
 
             <button
@@ -1250,22 +1303,23 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
                 applyPosition(0);
                 setIsPlaying(true);
               }}
-              className="p-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] text-zinc-300 hover:text-white hover:bg-white/[0.08] transition-all"
+              className="glass-control p-1.5 rounded-lg text-zinc-300 hover:text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
               title="Reset Lap to Start Line"
+              aria-label="Reset lap to start line"
             >
-              <RotateCcw size={14} />
+              <RotateCcw size={ICON.md} />
             </button>
 
             {/* Speed Multipliers */}
-            <div className="flex items-center gap-1 bg-white/[0.04] p-1 rounded-lg border border-white/[0.08] text-xs font-mono ml-2">
-              <FastForward size={12} className="text-zinc-400 mx-1" />
+            <div className="flex items-center gap-1 glass-control p-1 rounded-lg ml-2">
+              <FastForward size={ICON.sm} className="text-zinc-400 mx-1" />
               {[0.5, 1, 2, 4].map((spd) => (
                 <button
                   key={spd}
                   onClick={() => setPlaybackSpeed(spd)}
-                  className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors ${
+                  className={`px-2 py-0.5 rounded text-caption font-semibold transition-colors ${
                     playbackSpeed === spd
-                      ? 'bg-white/[0.12] text-white'
+                      ? 'bg-white/[0.08] text-white'
                       : 'text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
@@ -1276,13 +1330,13 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
           </div>
 
           {/* Time & Telemetry Readouts */}
-          <div className="flex items-center gap-4 font-mono text-xs">
+          <div className="flex items-center gap-4 text-body">
             <div className="text-zinc-400">
-              TIME: <span className="text-white font-bold">{formatTimeMMSS(currentLapTime)}</span> / {formatTimeMMSS(totalLapDuration)}
+              Time: <span className="font-mono tabular-nums text-white font-semibold">{formatTimeMMSS(currentLapTime)}</span> <span className="font-mono tabular-nums">/ {formatTimeMMSS(totalLapDuration)}</span>
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </Panel>
   );
 };
