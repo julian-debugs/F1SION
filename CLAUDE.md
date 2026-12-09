@@ -17,9 +17,14 @@ backend/app/api/routes.py      all /api endpoints (sessions, track, drivers, lap
 backend/app/models/schemas.py  Pydantic response contracts
 backend/app/data/openf1.py     OpenF1 client + cache
 backend/app/ml/features.py     weekend feature bundle (pace, long-run, grid, track history, form, weather)
-backend/app/ml/predictor.py    baseline pace-index, optional XGBoost, Monte-Carlo, predict_race
-backend/scripts/               train_model.py (XGBoost artifact), explore_f1.py (FastF1 exploration)
-backend/tests/                 pytest suite (conftest blocks network access)
+backend/app/ml/predictor.py    baseline pace-index, optional XGBoost blend (70/30), Monte-Carlo, predict_race
+backend/app/ml/training.py     pure ML helpers: targets (DNS/DSQ rules), training-fold medians, nested selection, metrics, ship_decision
+backend/app/ml/artifacts/      local, gitignored: race_model.pkl (optional), eval_report.json (evaluation output)
+backend/scripts/ml_dataset.py  collects the per-season race dataset from OpenF1 into backend/cache/ml/ (network)
+backend/scripts/evaluate_model.py  offline LOSO + forward-chaining evaluation, writes eval_report.json
+backend/scripts/train_model.py  writes race_model.pkl only if the report verdict is ship
+backend/scripts/explore_f1.py  FastF1 exploration (not used at runtime)
+backend/tests/                 pytest suite (conftest blocks network access; test_ml_pipeline.py is offline)
 frontend/src/App.tsx           dashboard shell (tabs: qualifying / predictions)
 frontend/src/components/       CircuitMap, PredictionsPanel, Leaderboard, Header, ErrorBoundary
 frontend/src/services/api.ts   typed fetch client
@@ -33,7 +38,9 @@ run_dev.sh / stop.sh          dev runner and stopper; PID file .run/f1sion.pid
 - **Tests exist**: pytest (`backend/tests`, config `backend/pytest.ini`, dev deps `backend/requirements-dev.txt`) and vitest (`frontend/src/**/*.test.{ts,tsx}`). No eslint or ruff is configured. Do not claim checks passed unless you ran them in this session. Adding a framework or linter is a dependency change → ask the user first.
 - **Sprint trap**: select sessions by `session_name` (`Race`, `Qualifying`), never by `session_type` alone. OpenF1 labels Sprint sessions `session_type` "Race". Note that `/api/sessions?session_type=` filters on `session_name`.
 - **FastF1 is not used at runtime** — only in `scripts/explore_f1.py`. The app depends on OpenF1 alone.
-- **No trained artifact** at `backend/app/ml/artifacts/race_model.pkl` → `/api/predictions/race` serves the deterministic baseline.
+- **ML artifact is optional and local**: `backend/app/ml/artifacts/race_model.pkl` is written only by `scripts/train_model.py`, and only after `eval_report.json` has verdict `ship`. Both files are gitignored. Without the pickle `/api/predictions/race` serves the deterministic baseline (`engine.ml_used = false`); with it, the 70/30 XGBoost blend. Only ever load the pickle from that path. Methodology, metrics and limitations: `docs/ml-model.md`.
+- **Driver identity trap**: OpenF1 `driver_number` is not a stable identity across seasons (numbers are reassigned). Join across seasons on `name_acronym` (from `get_drivers` per session), never on `driver_number`.
+- **Weather trap**: never use race-session weather for pre-race features. The Race's own weather is future information. Weather for features comes only from practice and Grand Prix Qualifying (`features.py`).
 - `MONTE_CARLO_SEED` is fixed on purpose (reproducible responses). Do not "fix" it.
 
 ## Checks
@@ -79,7 +86,7 @@ The main session is the orchestrator: break work down, delegate to **one owner p
 | `ui-ux` | sonnet | `frontend/src/**`, Tailwind/CSS |
 | `backend-engineer` | sonnet | `main.py`, `api/`, `models/schemas.py` + TS contract mirror |
 | `data-engineer` | sonnet | `data/openf1.py`, caching, data validation |
-| `machine-learning` | opus | `ml/features.py`, XGBoost part of `predictor.py`, `scripts/train_model.py` |
+| `machine-learning` | opus | `ml/features.py`, `ml/training.py`, XGBoost part of `predictor.py`, `scripts/{train_model,evaluate_model,ml_dataset}.py` |
 | `prediction-strategy` | opus | baseline/Monte-Carlo part of `predictor.py`, strategy & simulation logic |
 | `f1-domain-expert` | sonnet | F1 rules/realism review (read-only) |
 | `qa-testing` | sonnet | verification, test code (pytest, vitest) |
