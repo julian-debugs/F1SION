@@ -152,7 +152,7 @@ cd frontend
 npm test
 ```
 
-The test suites never call the live OpenF1 API: `backend/tests/conftest.py` makes any outbound httpx request fail. Backend tests cover the shutdown guard, health flag and CORS policy, and the offline ML pipeline (`backend/tests/test_ml_pipeline.py`). Frontend tests live in `frontend/src/**/*.test.ts(x)`. Type check and build: `npm run build`.
+The test suites never call the live OpenF1 API: `backend/tests/conftest.py` makes any outbound httpx request fail. Backend tests cover the shutdown guard, health flag and CORS policy, the offline ML pipeline (`backend/tests/test_ml_pipeline.py`), the OpenF1 cache validity rules (`test_openf1_cache.py`) and the drivers and cancelled-weekend API behaviour (`test_api_drivers.py`). Frontend tests live in `frontend/src/**/*.test.ts(x)`. Type check and build: `npm run build`.
 
 ---
 
@@ -171,7 +171,17 @@ cd backend
 
 The artifact and report are local and gitignored. Never load the pickle from any file other than the one `train_model.py` writes.
 
-**Results (summary).** On 92 held-out Grand Prix races from 2023-2026, using leave-one-season-out with nested model selection, the 70/30 blend had a mean per-race Spearman of 0.7083 against 0.6958 for the baseline, and a mean rank-MAE of 3.0993 against 3.2119. A sign test gives p = 0.014 for the rank-MAE difference and p = 0.29 for the Spearman difference. The blend beat the baseline on both metrics in three of four held-out seasons; 2026 was lost on both. Forward chaining over 2024-2026 (70 races) points the same way, with p = 0.12 (Spearman) and p = 0.07 (rank-MAE). Raw XGBoost alone did not beat the baseline on Spearman, so the gain comes from the blend. The pre-declared ship criterion returned `ship`. That is a narrow pass, not evidence of forecasting accuracy. The 2026 rule reset is not validated, 2023 has no track history, the rain feature had a negligible, mixed effect, and the shipped hyper-parameters were not evaluated on a held-out season. Protocol, tables and limitations: [docs/ml-model.md](docs/ml-model.md).
+**Results (summary).** On 92 held-out Grand Prix races from 2023-2026, using leave-one-season-out with nested model selection, the 70/30 blend had a mean per-race Spearman of 0.7085 against 0.6957 for the baseline, and a mean rank-MAE of 3.1019 against 3.2136. A sign test gives p = 0.018 for the rank-MAE difference and p = 0.21 for the Spearman difference. The blend beat the baseline on both metrics in three of four held-out seasons; 2026 lost on Spearman and won on rank-MAE, so it fails the both-metrics test. Forward chaining over 2024-2026 (70 races) points the same way, with p = 0.12 (Spearman) and p = 0.056 (rank-MAE). Raw XGBoost alone did not beat the baseline on Spearman, so the gain comes from the blend. The pre-declared ship criterion returned `ship`, and that verdict rests on 3 of 4 seasons plus forward chaining. That is a narrow pass, not evidence of forecasting accuracy. The 2026 rule reset is not validated, 2023 has no track history, the rain feature had a small, mixed effect, and the shipped model (no-rain, depth 3) is refitted on all four seasons, so it has no held-out score of its own. Protocol, tables and limitations: [docs/ml-model.md](docs/ml-model.md).
+
+## 🔌 API behaviour
+
+Contract source: `backend/app/models/schemas.py`, `backend/app/api/routes.py`, mirrored in `frontend/src/types/f1.ts`.
+
+- `GET /api/sessions` returns `is_cancelled` (`boolean | null`) on every session. Cancelled weekends are hidden in the UI.
+- `GET /api/sessions/{session_key}/drivers` returns every `session_result` row, not only the roster. Driver numbers missing from the session roster are resolved from sibling sessions of the same meeting; if none has them, the entry is an explicit fallback (`name_acronym` `#N`, `team_name` `Unknown`). Roster drivers without a result come last with `position: null`. The optional `no_classification` flag (`boolean | null`) is true when there is no result row, a null position, DNS, or no qualifying time. Positions are never invented; the UI shows `—` or `No time` instead.
+- `GET /api/predictions/race?session_key=`: 404 with an explicit message for an unknown `session_key`, for a weekend whose Grand Prix was cancelled, or for a weekend without a Race session (for example testing); 502 when OpenF1 is unavailable or rate-limiting; 500 for other failures.
+- The header Qualifying picker appears only in the Qualifying tab. The Predictions tab has its own Grand Prix picker.
+- OpenF1 responses are cached on disk. A session-scoped response is refetched if it was stored before that session ended plus 30 minutes, so provisional driver lists are not kept. Details: [docs/ml-model.md](docs/ml-model.md), section 1.1.
 
 ---
 

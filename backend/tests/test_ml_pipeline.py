@@ -705,3 +705,48 @@ def test_evaluate_refuses_dataset_with_other_schema_version() -> None:
     assert evaluate_model.dataset_schema_version([{"feature_schema_version": FEATURE_SCHEMA_VERSION}]) == FEATURE_SCHEMA_VERSION
     with pytest.raises(SystemExit):
         evaluate_model.dataset_schema_version([{"season": 2025}])
+
+
+async def test_collector_treats_stale_cache_file_as_miss(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A drivers file written before its session ended goes through the throttled network path."""
+    import json
+    import os
+    from datetime import datetime, timedelta, timezone
+
+    import httpx
+
+    from app.data import openf1
+    from app.data.openf1 import OpenF1Client, SESSION_END_BUFFER
+
+    ml_dataset = _load_ml_dataset()
+    monkeypatch.setattr(ml_dataset, "MIN_INTERVAL_S", 0.0)
+    monkeypatch.setattr(openf1, "CACHE_DIR", tmp_path)
+    start = datetime(2026, 12, 5, 14, 0, tzinfo=timezone.utc)
+    end = start + timedelta(hours=1)
+    monkeypatch.setattr(OpenF1Client, "_now", staticmethod(lambda: end + timedelta(days=3)))
+    (tmp_path / "sessions_year=2026.json").write_text(
+        json.dumps([{"session_key": 11432, "date_start": start.isoformat(), "date_end": end.isoformat(), "year": 2026}])
+    )
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(200, json=[{"driver_number": 51, "name_acronym": "CAM"}])
+
+    def write(name: str, data: list, when: datetime) -> None:
+        path = tmp_path / name
+        path.write_text(json.dumps(data))
+        os.utime(path, (when.timestamp(), when.timestamp()))
+
+    client = ml_dataset.ThrottledOpenF1Client()
+    client._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    # Provisional roster frozen before the session ended -> stale -> refetched.
+    write("drivers_session_key=11432.json", [{"driver_number": 31, "name_acronym": "OCO"}], start - timedelta(days=1))
+    assert await client.get_drivers(11432) == [{"driver_number": 51, "name_acronym": "CAM"}]
+    assert client.network_calls == 1 and len(calls) == 1
+
+    # A file written after the session end (+buffer) is a real hit: no network.
+    write("laps_session_key=11432.json", [{"lap_number": 1}], end + SESSION_END_BUFFER + timedelta(minutes=5))
+    assert await client.get_laps(11432) == [{"lap_number": 1}]
+    assert client.network_calls == 1 and len(calls) == 1
