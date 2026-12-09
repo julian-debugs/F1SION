@@ -1120,9 +1120,9 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
               {/* Timing grid: running lap + three sectors. Completed sectors keep
                   their split (timing colour); the live one shows running time. */}
               <div className="mt-2 grid grid-cols-2 gap-1.5">
-                <div className="flex items-baseline justify-between gap-1 rounded-md border border-white/[0.1] bg-black/25 px-2 py-1">
+                <div className="flex min-w-0 flex-col rounded-md border border-white/[0.1] bg-black/25 px-2 py-1">
                   <span className={T_CAPTION}>LAP</span>
-                  <span className={T_VALUE}>{formatTimeMMSS(currentLapTime)}</span>
+                  <span className="font-mono tabular-nums text-title font-medium leading-tight whitespace-nowrap text-white">{formatTimeMMSS(currentLapTime)}</span>
                 </div>
                 {([
                   { n: 1, live: currentLapTime, done: sectorTimes.s1 },
@@ -1133,13 +1133,13 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
                   return (
                     <div
                       key={n}
-                      className={`flex items-baseline justify-between gap-1 rounded-md border px-2 py-1 transition-[background-color,border-color] ${
+                      className={`flex min-w-0 flex-col rounded-md border px-2 py-1 transition-[background-color,border-color] ${
                         active ? 'bg-white/[0.1] border-white/[0.28]' : 'bg-black/25 border-white/[0.1]'
                       }`}
                     >
                       <span className={T_CAPTION} style={active ? { color: '#ffffff' } : undefined}>S{n}</span>
                       <span
-                        className={T_VALUE}
+                        className="font-mono tabular-nums text-title font-medium leading-tight whitespace-nowrap"
                         style={{ color: active ? '#ffffff' : timingColor(timing[n - 1]) }}
                       >
                         {active ? formatTimeMMSS(live) : done ? formatTimeMMSS(done) : '—'}
