@@ -15,17 +15,33 @@ An F1 analytics, prediction and simulation platform. F1SION combines live sessio
 
 ## 🏁 Showcase
 
-**Qualifying Analysis** — live track animation with real-time lap playback, sector split timing and the full grid lineup:
+**Qualifying Analysis** — live track animation with real-time lap playback, sector split timing, a pinnable driver card and the full grid lineup (Suzuka, 2026):
 
-![F1SION Qualifying Analysis — Zandvoort](docs/screenshots/qualifying.png)
+![F1SION Qualifying Analysis — Suzuka](docs/screenshots/qualifying.jpg)
 
-**Race Predictions** — Monte-Carlo simulated race outcome with predicted podium, per-driver win/podium/points probabilities and a full feature breakdown:
+**Race Predictions** — Monte-Carlo simulated race outcome with predicted podium, per-driver win/podium/points probabilities and a full breakdown of how each prediction was built (Abu Dhabi, 2026):
 
-![F1SION Race Predictions — Spielberg](docs/screenshots/predictions.png)
+![F1SION Race Predictions — Yas Marina](docs/screenshots/predictions.jpg)
 
 <details>
 <summary>📦 More screenshots</summary>
-soon™
+
+**Circuit close-up** — sector colours, live sector timing and the translucent driver card that can be pinned and released again:
+
+![Circuit map with pinned driver card](docs/screenshots/circuit-closeup.jpg)
+
+**How this prediction came about** — the seven-step pipeline from raw data to output, with data coverage, missing values and the data sources made visible:
+
+![Prediction pipeline view](docs/screenshots/pipeline.jpg)
+
+**Score composition** — how the baseline pace index was built, feature by feature:
+
+![Score composition for a driver](docs/screenshots/score-composition.jpg)
+
+**Simulated finish distribution** — 4,000 Monte-Carlo races per driver, with percentile ranges and DNF share:
+
+![Simulated finish distribution](docs/screenshots/finish-distribution.jpg)
+
 </details>
 
 ---
