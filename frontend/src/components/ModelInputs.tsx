@@ -26,7 +26,7 @@ export const ModelInputs = memo(function ModelInputs({ inputs }: { inputs?: MlIn
   return (
     <CollapsibleSection icon={Brain} title="What the learned model saw" summary={summary}>
       <div>
-        <span className={`px-1.5 py-0.5 font-mono text-[11px] ${INFO_BADGE}`}>MODEL PREDICTION</span>
+        <span className={`px-1.5 py-0.5 text-caption font-semibold ${INFO_BADGE}`}>MODEL PREDICTION</span>
       </div>
       {!has ? (
         <p className={T_BODY}>
@@ -35,7 +35,7 @@ export const ModelInputs = memo(function ModelInputs({ inputs }: { inputs?: MlIn
       ) : (
         <>
           <div className="overflow-x-auto rounded-lg border border-white/[0.07]">
-            <table className="w-full text-xs">
+            <table className="w-full text-body">
               <caption className="sr-only">
                 Inputs fed to the learned model for this driver: raw value, value received, imputation and source
               </caption>
@@ -53,7 +53,7 @@ export const ModelInputs = memo(function ModelInputs({ inputs }: { inputs?: MlIn
                     key={m.feature}
                     className={`border-t border-white/[0.07] align-top ${m.used_by_model ? '' : 'text-zinc-500'}`}
                   >
-                    <th scope="row" className={`text-left px-2 py-1.5 whitespace-nowrap ${m.used_by_model ? T_LABEL : 'text-[13px] font-medium text-zinc-500'}`}>
+                    <th scope="row" className={`text-left px-2 py-1.5 whitespace-nowrap ${m.used_by_model ? T_LABEL : 'text-body font-medium text-zinc-500'}`}>
                       {m.label}
                       {!m.used_by_model && (
                         <span className={`block font-normal italic ${T_CAPTION}`}>
@@ -61,14 +61,14 @@ export const ModelInputs = memo(function ModelInputs({ inputs }: { inputs?: MlIn
                         </span>
                       )}
                     </th>
-                    <td className="px-2 py-1.5 text-right font-mono tabular-nums text-[13px]">
+                    <td className="px-2 py-1.5 text-right font-mono tabular-nums text-body">
                       {m.value == null ? <span className="text-amber-300">missing</span> : fmt(m.value)}
                     </td>
-                    <td className="px-2 py-1.5 text-right font-mono tabular-nums text-[13px] whitespace-nowrap">
+                    <td className="px-2 py-1.5 text-right font-mono tabular-nums text-body whitespace-nowrap">
                       {fmt(m.model_input)}
                       {m.imputed && (
                         <div className="mt-0.5">
-                          <span className={`px-1 font-sans text-[11px] font-semibold ${WARN_BADGE}`}>
+                          <span className={`px-1 font-sans text-caption font-semibold ${WARN_BADGE}`}>
                             IMPUTED
                           </span>
                           <span className={`block font-sans whitespace-normal ${T_CAPTION}`}>
@@ -77,7 +77,7 @@ export const ModelInputs = memo(function ModelInputs({ inputs }: { inputs?: MlIn
                         </div>
                       )}
                     </td>
-                    <td className="px-2 py-1.5 text-xs text-zinc-400 min-w-[8rem]">{m.source}</td>
+                    <td className="px-2 py-1.5 text-body text-zinc-400 min-w-[8rem]">{m.source}</td>
                   </tr>
                 ))}
               </tbody>

@@ -14,7 +14,8 @@ import { fetchRacePrediction, fetchSessions } from '../services/api';
 import { PredictionPipeline } from './PredictionPipeline';
 import { ModelInputs } from './ModelInputs';
 import { CollapsibleSection } from './CollapsibleSection';
-import { BLOCK, BLOCK_PAD, T_BODY, T_CAPTION, T_LABEL, T_TITLE, T_VALUE } from './detailStyles';
+import { Panel } from './ui/Panel';
+import { BLOCK, BLOCK_PAD, ERROR_BOX, HEADING, ICON, INFO_BADGE, T_BODY, T_CAPTION, T_LABEL, T_TITLE, T_VALUE, WARN_BADGE } from './detailStyles';
 import { cleanHeadshotUrl, formatDriverName, formatGap } from '../utils/driver';
 import {
   TrendingUp,
@@ -225,32 +226,13 @@ function GlassInfo({
       {open &&
         createPortal(
           <div ref={cardRef} className="pointer-events-none z-[100]" style={style}>
-            <div
-              className="relative w-80 rounded-2xl overflow-hidden p-4"
-              style={{
-                background:
-                  'linear-gradient(135deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.05) 100%)',
-                backdropFilter: 'blur(20px) saturate(180%)',
-                WebkitBackdropFilter: 'blur(20px) saturate(180%)',
-                border: '1px solid rgba(255,255,255,0.22)',
-                boxShadow:
-                  '0 8px 32px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.18), 0 0 0 1px rgba(0,0,0,0.12)',
-              }}
-            >
-              {/* Specular highlight streak */}
-              <div
-                className="pointer-events-none absolute top-0 left-3 right-3 h-px"
-                style={{
-                  background:
-                    'linear-gradient(90deg, transparent, rgba(255,255,255,0.5), transparent)',
-                }}
-              />
-              <div className="text-[13px] font-extrabold tracking-wide text-white uppercase">
+            <div className="glass-strong relative w-80 rounded-2xl overflow-hidden p-4">
+              <div className="text-title font-semibold tracking-wide text-white uppercase">
                 {hint.title}
               </div>
-              <div className="mt-1.5 text-[13px] leading-relaxed text-zinc-200">{hint.body}</div>
+              <div className="mt-1.5 text-body leading-relaxed text-zinc-200">{hint.body}</div>
               {extra && (
-                <div className="mt-2 pt-2 border-t border-white/[0.12] text-xs font-mono font-medium text-white/90">
+                <div className="mt-2 pt-2 border-t border-white/[0.12] text-body font-mono font-medium text-white">
                   {extra}
                 </div>
               )}
@@ -282,8 +264,8 @@ function ProbBar({
   const bar = (
     <div className="flex items-center gap-3 min-w-0 w-full">
       <span
-        className={`shrink-0 font-medium text-zinc-400 uppercase tracking-wider ${
-          large ? 'w-24 text-[13px]' : 'w-12 text-[10px]'
+        className={`shrink-0 font-medium text-zinc-400 uppercase tracking-wide ${
+          large ? 'w-24 text-body' : 'w-12 text-caption'
         }`}
       >
         {label}
@@ -291,17 +273,17 @@ function ProbBar({
       {/* Value sits directly after the label — never drifts to the far
           right where it could visually merge with the next row's label */}
       <span
-        className={`shrink-0 font-mono tabular-nums font-medium text-white ${large ? 'w-14 text-[13px]' : 'w-10 text-[10px]'}`}
+        className={`shrink-0 font-mono tabular-nums font-medium text-white ${large ? 'w-14 text-body' : 'w-10 text-caption'}`}
       >
         {pct(value, large ? 1 : undefined)}
       </span>
       <div
-        className={`flex-1 rounded-full bg-white/[0.06] overflow-hidden ${
+        className={`flex-1 rounded-full bg-white/[0.04] overflow-hidden ${
           large ? 'h-2.5' : 'h-1.5'
         }`}
       >
         <div
-          className="h-full rounded-full transition-all duration-700"
+          className="h-full rounded-full transition-[width] duration-700"
           style={{ width: `${Math.max(value * 100, value > 0 ? 1.5 : 0)}%`, backgroundColor: color }}
         />
       </div>
@@ -345,7 +327,7 @@ function DriverAvatar({
         />
       ) : null}
       {!headshotUrl && (
-        <div className="absolute inset-0 flex items-center justify-center font-bold text-white">
+        <div className="absolute inset-0 flex items-center justify-center font-semibold text-white">
           {driver.name_acronym}
         </div>
       )}
@@ -367,7 +349,7 @@ const PodiumStep: React.FC<{
 }> = memo(function PodiumStep({ driver, place, height, onSelect, featured, isSelected }) {
   const color = driver.team_colour;
   const rankColor =
-    place === 1 ? 'text-yellow-400' : place === 2 ? 'text-zinc-300' : 'text-amber-600';
+    place === 1 ? 'text-amber-400' : place === 2 ? 'text-zinc-300' : 'text-amber-600';
   // Small, crisp headshot: far below its native resolution, so it can
   // never look pixelated. Same portrait ratio on every step — a small square
   // box at full zoom crops the head hard and reads as "cut off".
@@ -393,17 +375,13 @@ const PodiumStep: React.FC<{
         background: `linear-gradient(180deg, ${color}${isSelected ? '3d' : '26'} 0%, ${
           color
         }10 45%, rgba(0,0,0,0.45) 100%)`,
-        boxShadow: isSelected
-          ? `0 0 0 2px ${color}, 0 0 26px ${color}59`
-          : featured
-          ? `0 0 34px ${color}38`
-          : undefined,
+        boxShadow: isSelected ? `0 0 0 2px ${color}` : undefined,
       }}
     >
       {/* Selection tag — obvious but small */}
       {isSelected && (
-        <span className="absolute top-2 right-2 z-10 rounded-full border border-white/[0.35] bg-black/50 px-1.5 py-px text-[8px] font-mono font-bold tracking-widest text-white">
-          SELECTED
+        <span className="absolute top-2 right-2 z-10 rounded-full border border-white/[0.2] bg-black/50 px-1.5 py-px text-caption font-semibold text-white">
+          Selected
         </span>
       )}
       {/* Photo + name section: content distributed over the full card width */}
@@ -414,7 +392,7 @@ const PodiumStep: React.FC<{
           style={{ background: `radial-gradient(ellipse at 50% 15%, ${color}30 0%, transparent 60%)` }}
         />
         <div
-          className={`relative shrink-0 overflow-hidden rounded-xl border border-white/[0.14] ${photoWrap}`}
+          className={`relative shrink-0 overflow-hidden rounded-xl border border-white/[0.12] ${photoWrap}`}
           style={{ boxShadow: `0 0 0 1px ${color}40, 0 4px 14px rgba(0,0,0,0.45)` }}
         >
           {cleanHeadshotUrl(driver.headshot_url, driver.driver_number) ? (
@@ -428,7 +406,7 @@ const PodiumStep: React.FC<{
             />
           ) : null}
           {!cleanHeadshotUrl(driver.headshot_url, driver.driver_number) && (
-            <div className="absolute inset-0 flex items-center justify-center text-lg font-bold text-white/90">
+            <div className="absolute inset-0 flex items-center justify-center text-lg font-semibold text-white">
               {driver.name_acronym}
             </div>
           )}
@@ -436,12 +414,12 @@ const PodiumStep: React.FC<{
         {/* Name plate under the photo */}
         <div className="relative text-center max-w-full">
           <div
-            className={`tracking-wide text-white leading-tight ${featured ? 'text-base' : 'text-sm'}`}
+            className={`text-white leading-tight ${featured ? 'text-heading' : 'text-body'}`}
             style={{ fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif' }}
           >
             {driver.name_acronym}
           </div>
-          <div className="text-[11px] font-medium text-zinc-400 truncate leading-tight">
+          <div className="text-caption font-medium text-zinc-400 truncate leading-tight">
             {driver.team_name}
           </div>
         </div>
@@ -452,14 +430,14 @@ const PodiumStep: React.FC<{
         className="flex items-center justify-between gap-2 px-3.5 py-2 border-t shrink-0"
         style={{ borderColor: `${color}55`, backgroundColor: `${color}16` }}
       >
-        <span className={`font-mono font-black ${featured ? 'text-2xl' : 'text-lg'} ${rankColor} leading-none`}>
+        <span className={`font-mono font-bold ${featured ? 'text-2xl' : 'text-lg'} ${rankColor} leading-none`}>
           {place}
         </span>
         <GlassInfo hintKey="winChance">
           <span className="flex flex-col items-end cursor-help leading-none">
-            <span className="text-[10px] font-medium text-zinc-400 uppercase tracking-wide">Win</span>
+            <span className="text-caption font-medium text-zinc-400 uppercase tracking-wide">Win</span>
             <span
-              className={`font-mono font-bold ${featured ? 'text-base' : 'text-sm'}`}
+              className={`font-mono font-semibold ${featured ? 'text-heading' : 'text-body'}`}
               style={{ color }}
             >
               {pct(driver.p_win)}
@@ -490,8 +468,8 @@ function FeatureRow({
 }) {
   return (
     <GlassInfo hintKey={hintKey} extra={extra} block>
-      <div className={`flex w-full cursor-help items-center gap-3 ${BLOCK} px-3 py-2.5 transition-colors hover:border-white/[0.18] hover:bg-white/[0.06]`}>
-        <Icon size={16} className="shrink-0 text-zinc-400" aria-hidden />
+      <div className={`flex w-full cursor-help items-center gap-3 ${BLOCK} px-3 py-2.5 transition-colors hover:border-white/[0.12] hover:bg-white/[0.04]`}>
+        <Icon size={ICON.md} className="shrink-0 text-zinc-400" aria-hidden />
         <span className={`w-28 shrink-0 ${T_LABEL}`}>
           {label}
         </span>
@@ -516,7 +494,7 @@ function SectionHeader({
 }) {
   return (
     <div className={`${T_TITLE} flex items-center gap-1.5`}>
-      <Icon size={13} aria-hidden />
+      <Icon size={ICON.sm} aria-hidden />
       <GlassInfo hintKey={hintKey}>
         <span className="cursor-help underline decoration-dotted decoration-white/30 underline-offset-2">
           {children}
@@ -556,7 +534,7 @@ function ScoreComposition({ driver, color }: { driver: DriverPrediction; color: 
             {c.available ? (
               <>
                 {/* Diverging bar: contributions push away from the midfield line */}
-                <div className="relative h-2.5 flex-1 rounded-full bg-white/[0.05] overflow-hidden">
+                <div className="relative h-2.5 flex-1 rounded-full bg-white/[0.04] overflow-hidden">
                   <div className="absolute top-0 bottom-0 left-1/2 w-px bg-white/20" />
                   <div
                     className="absolute top-0 bottom-0 rounded-full"
@@ -571,7 +549,7 @@ function ScoreComposition({ driver, color }: { driver: DriverPrediction; color: 
                   />
                 </div>
                 <span
-                  className={`shrink-0 w-14 text-right font-mono tabular-nums text-[13px] font-medium ${
+                  className={`shrink-0 w-14 text-right font-mono tabular-nums text-body font-medium ${
                     (c.contribution ?? 0) >= 0.02
                       ? 'text-emerald-300'
                       : (c.contribution ?? 0) <= -0.02
@@ -590,7 +568,7 @@ function ScoreComposition({ driver, color }: { driver: DriverPrediction; color: 
                     no data · weight redistributed
                   </span>
                 </div>
-                <span className="shrink-0 w-14 text-right font-mono text-[13px] text-zinc-500">—</span>
+                <span className="shrink-0 w-14 text-right font-mono text-body text-zinc-500">—</span>
               </>
             )}
           </div>
@@ -598,14 +576,14 @@ function ScoreComposition({ driver, color }: { driver: DriverPrediction; color: 
       </div>
       <div className={`${BLOCK} px-3 py-2 ${T_BODY}`}>
         Pace index{' '}
-        <span className="font-mono font-bold text-white">{exp.score?.toFixed(3)}</span> → baseline
+        <span className="font-mono font-semibold text-white">{exp.score?.toFixed(3)}</span> → baseline
         expects{' '}
-        <span className="font-mono font-bold text-white">P{exp.raw_baseline_position?.toFixed(1)}</span>
+        <span className="font-mono font-semibold text-white">P{exp.raw_baseline_position?.toFixed(1)}</span>
         {exp.basis === 'blend' && exp.ml_position != null && (
           <>
             {' '}· blended 30/70 with XGBoost{' '}
-            <span className="font-mono font-bold text-white">P{exp.ml_position.toFixed(1)}</span> →{' '}
-            <span className="font-mono font-bold" style={{ color }}>
+            <span className="font-mono font-semibold text-white">P{exp.ml_position.toFixed(1)}</span> →{' '}
+            <span className="font-mono font-semibold" style={{ color }}>
               P{driver.predicted_position.toFixed(1)}
             </span>
           </>
@@ -642,7 +620,7 @@ function FinishDistribution({ driver, color }: { driver: DriverPrediction; color
             <div key={i} className="flex-1 h-full flex flex-col justify-end">
               {p > 0 && (
                 <div
-                  className="w-full rounded-t-sm transition-all"
+                  className="w-full rounded-t-sm transition-[height,opacity]"
                   style={{
                     height: `${(p / maxP) * 100}%`,
                     backgroundColor: color,
@@ -656,7 +634,7 @@ function FinishDistribution({ driver, color }: { driver: DriverPrediction; color
         </div>
         <div className="mt-1.5 flex gap-[3px]">
           {sim.histogram.map((_, i) => (
-            <div key={i} className="flex-1 min-w-0 whitespace-nowrap text-center font-mono tabular-nums text-[11px] text-zinc-500">
+            <div key={i} className="flex-1 min-w-0 whitespace-nowrap text-center font-mono tabular-nums text-caption text-zinc-500">
               {ticks.has(i) ? `P${i + 1}` : ''}
             </div>
           ))}
@@ -664,15 +642,15 @@ function FinishDistribution({ driver, color }: { driver: DriverPrediction; color
         <div className={`mt-2 pt-2 border-t border-white/[0.07] ${T_BODY}`}>
           {q.p25 != null && q.p75 != null && (
             <span>
-              50% of sims: <span className="font-mono font-bold text-white">P{q.p25.toFixed(0)}–P{q.p75.toFixed(0)}</span>
+              50% of sims: <span className="font-mono font-semibold text-white">P{q.p25.toFixed(0)}–P{q.p75.toFixed(0)}</span>
             </span>
           )}
           {q.p10 != null && q.p90 != null && (
             <span>
-              {' '}· 80%: <span className="font-mono font-bold text-white">P{q.p10.toFixed(0)}–P{q.p90.toFixed(0)}</span>
+              {' '}· 80%: <span className="font-mono font-semibold text-white">P{q.p10.toFixed(0)}–P{q.p90.toFixed(0)}</span>
             </span>
           )}
-          <span> · DNF <span className="font-mono font-bold text-white">{pct(sim.p_dnf, 1)}</span></span>
+          <span> · DNF <span className="font-mono font-semibold text-white">{pct(sim.p_dnf, 1)}</span></span>
         </div>
       </div>
     </div>
@@ -734,7 +712,7 @@ function EngineRoom({ engine }: { engine?: EngineTrace | null }) {
             <span className={`w-32 shrink-0 truncate ${T_BODY} text-zinc-400`}>
               {WEIGHT_LABELS[feature] ?? feature}
             </span>
-            <div className="flex-1 h-2.5 rounded-full bg-white/[0.06] overflow-hidden">
+            <div className="flex-1 h-2.5 rounded-full bg-white/[0.04] overflow-hidden">
               <div
                 className="h-full rounded-full bg-zinc-400/70"
                 style={{ width: `${(weight / maxWeight) * 100}%` }}
@@ -765,18 +743,18 @@ const DriverDetail: React.FC<{
     }, [driver.driver_number]);
 
     return (
-      <div className="flex flex-col flex-1 min-h-0 overflow-hidden rounded-2xl border border-white/[0.1] bg-gradient-to-b from-white/[0.04] to-black/60 shadow-[0_16px_40px_rgba(0,0,0,0.5)] backdrop-blur-2xl">
+      <Panel className="flex flex-col flex-1 min-h-0 overflow-hidden">
         {/* Header with team-colour wash */}
         <div
-          className="relative shrink-0 px-4 pt-4 pb-3 border-b border-white/[0.08]"
+          className="relative shrink-0 px-4 pt-4 pb-3 border-b border-white/[0.07]"
           style={{ background: `linear-gradient(135deg, ${color}26 0%, transparent 70%)` }}
         >
           <button
             onClick={onClose}
-            className="absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.08] hover:text-white"
+            className="absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/[0.08] hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
             aria-label="Close driver detail"
           >
-            <X size={15} />
+            <X size={ICON.md} />
           </button>
 
           <div className="flex items-center gap-3 pr-8">
@@ -784,14 +762,14 @@ const DriverDetail: React.FC<{
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span
-                  className="text-2xl tracking-wide text-white leading-none"
+                  className="text-2xl text-white leading-none"
                   style={{ fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif' }}
                 >
                   {driver.name_acronym}
                 </span>
               </div>
-              <div className="mt-0.5 text-xs font-medium text-zinc-200 truncate">{fullName}</div>
-              <div className="text-xs font-medium text-zinc-500 truncate">{driver.team_name}</div>
+              <div className="mt-0.5 text-body font-medium text-zinc-200 truncate">{fullName}</div>
+              <div className="text-body font-medium text-zinc-400 truncate">{driver.team_name}</div>
             </div>
           </div>
         </div>
@@ -803,8 +781,8 @@ const DriverDetail: React.FC<{
           <div className="flex items-end justify-between gap-3">
             <GlassInfo hintKey="predictedPosition">
               <div className="cursor-help">
-                <div className="text-5xl font-black leading-none text-white">P{rank}</div>
-                <div className="mt-1 text-xs font-medium text-zinc-400 uppercase tracking-wide">
+                <div className="text-5xl font-bold leading-none text-white">P{rank}</div>
+                <div className="mt-1 text-title font-medium text-zinc-400 uppercase tracking-wide">
                   Expected finish · raw score{' '}
                   <span className="font-mono">{driver.predicted_position.toFixed(1)}</span>
                 </div>
@@ -812,10 +790,10 @@ const DriverDetail: React.FC<{
             </GlassInfo>
             <GlassInfo hintKey="winChance">
               <div className="cursor-help text-right">
-                <div className="text-3xl font-black leading-none" style={{ color }}>
+                <div className="text-3xl font-bold leading-none" style={{ color }}>
                   {pct(driver.p_win)}
                 </div>
-                <div className="mt-1 text-xs font-medium text-zinc-400 uppercase tracking-wide">
+                <div className="mt-1 text-title font-medium text-zinc-400 uppercase tracking-wide">
                   Win chance
                 </div>
               </div>
@@ -832,7 +810,7 @@ const DriverDetail: React.FC<{
           {/* Feature breakdown — one roomy tile per feature, top to bottom */}
           <div className="space-y-2">
             <div className={`${T_TITLE} flex items-center gap-1.5`}>
-              <MousePointerClick size={13} aria-hidden />
+              <MousePointerClick size={ICON.sm} aria-hidden />
               Feature breakdown — hover for details
             </div>
             <FeatureRow icon={Flag} label="Grid" hintKey="grid"
@@ -908,12 +886,12 @@ const DriverDetail: React.FC<{
                 driver.top_factors.map((factor) => (
                   <span
                     key={factor}
-                    className={`px-2.5 py-1 rounded-lg text-[13px] font-medium border ${
+                    className={`px-2.5 py-1 rounded-lg text-body font-medium border ${
                       factor.startsWith('+')
-                        ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
+                        ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30'
                         : factor.startsWith('-') || factor.startsWith('−')
-                        ? 'text-red-300 bg-red-500/10 border-red-500/25'
-                        : 'text-zinc-300 bg-white/[0.04] border-white/[0.1]'
+                        ? 'text-red-300 bg-red-500/10 border-red-500/30'
+                        : 'text-zinc-300 bg-white/[0.04] border-white/[0.07]'
                     }`}
                   >
                     {factor.replace(/^[+−-] ~?/, '').trim()}
@@ -930,7 +908,7 @@ const DriverDetail: React.FC<{
           {/* Engine Room: collapsible configuration trace */}
           <EngineRoom engine={engine} />
         </div>
-      </div>
+      </Panel>
     );
   },
 );
@@ -955,16 +933,15 @@ const PredictedRow: React.FC<{
       onClick={onSelect}
       className={`w-full group relative flex items-center h-24 px-4 rounded-2xl border text-left transition-colors duration-200 overflow-hidden ${
         isSelected
-          ? 'bg-white/[0.08] border-white/[0.2] shadow-[0_4px_24px_rgba(0,0,0,0.45)]'
-          : 'bg-white/[0.02] border-white/[0.05] hover:bg-white/[0.05] hover:border-white/[0.12]'
+          ? 'bg-white/[0.08] border-white/[0.2]'
+          : 'bg-white/[0.02] border-white/[0.07] hover:bg-white/[0.04] hover:border-white/[0.12]'
       }`}
     >
       {/* Livery accent */}
       <div
-        className="absolute left-0 top-2 bottom-2 w-1.5 rounded-full transition-all"
+        className="absolute left-0 top-2 bottom-2 w-1.5 rounded-full transition-opacity"
         style={{
           backgroundColor: driver.team_colour,
-          boxShadow: isSelected ? `0 0 14px ${driver.team_colour}` : 'none',
           opacity: isSelected ? 1 : 0.5,
         }}
       />
@@ -973,8 +950,8 @@ const PredictedRow: React.FC<{
         {/* Predicted position — ALWAYS the leaderboard rank, so it matches
             the detail panel on the left */}
         <span
-          className={`w-12 shrink-0 text-center font-mono font-black text-2xl ${
-            isWinner ? 'text-yellow-400' : 'text-zinc-300'
+          className={`w-12 shrink-0 text-center font-mono font-bold text-2xl ${
+            isWinner ? 'text-amber-400' : 'text-zinc-300'
           }`}
         >
           P{index + 1}
@@ -987,18 +964,18 @@ const PredictedRow: React.FC<{
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-2 min-w-0">
             <span
-              className="shrink-0 text-lg tracking-wide text-white"
+              className="shrink-0 text-lg text-white"
               style={{ fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif' }}
             >
               {driver.name_acronym}
             </span>
-            <span className="min-w-0 text-sm text-zinc-200 truncate leading-tight">
+            <span className="min-w-0 text-body text-zinc-200 truncate leading-tight">
               {fullName}
             </span>
           </div>
           <div className="flex items-center gap-1.5 mt-1 min-w-0">
-            <span className="min-w-0 text-xs font-medium text-zinc-400 truncate">{driver.team_name}</span>
-            <span className="shrink-0 text-xs font-mono text-zinc-500 whitespace-nowrap">
+            <span className="min-w-0 text-body font-medium text-zinc-400 truncate">{driver.team_name}</span>
+            <span className="shrink-0 text-body text-zinc-400 whitespace-nowrap">
               · grid {driver.grid_position ? `P${driver.grid_position}` : '—'}
             </span>
           </div>
@@ -1010,12 +987,12 @@ const PredictedRow: React.FC<{
       <div className="hidden sm:block shrink-0 w-20 ml-3">
         <GlassInfo hintKey="winChance">
           <div className="flex flex-col gap-1.5 w-full">
-            <span className="text-right text-sm font-mono font-bold text-white leading-none">
+            <span className="text-right text-body font-mono tabular-nums font-semibold text-white leading-none">
               {pct(driver.p_win)}
             </span>
-            <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+            <div className="h-1.5 rounded-full bg-white/[0.04] overflow-hidden">
               <div
-                className="h-full rounded-full transition-all duration-700"
+                className="h-full rounded-full transition-[width] duration-700"
                 style={{
                   width: `${Math.max(driver.p_win * 100, driver.p_win > 0 ? 1.5 : 0)}%`,
                   backgroundColor: driver.team_colour,
@@ -1029,25 +1006,25 @@ const PredictedRow: React.FC<{
       {/* Podium / points / expected points — only from 2xl up: in the 5-column
           layout the row is too narrow for these extra columns (values stay
           visible in the detail panel on the left). */}
-      <div className="hidden 2xl:flex items-center gap-1.5 shrink-0 ml-4 font-mono">
+      <div className="hidden 2xl:flex items-center gap-1.5 shrink-0 ml-4">
         <GlassInfo hintKey="podiumChance">
-          <span className="text-xs text-zinc-400 uppercase hover:text-white cursor-help">
+          <span className="text-title text-zinc-400 uppercase hover:text-white cursor-help">
             Pod.{' '}
-            <span className="text-sm font-bold text-zinc-100">{pct(driver.p_podium)}</span>
+            <span className="font-mono tabular-nums text-body font-semibold text-zinc-200">{pct(driver.p_podium)}</span>
           </span>
         </GlassInfo>
-        <span className="text-zinc-700 mx-1.5">|</span>
+        <span className="text-zinc-500 mx-1.5" aria-hidden="true">|</span>
         <GlassInfo hintKey="pointsChance">
-          <span className="text-xs text-zinc-400 uppercase hover:text-white cursor-help">
+          <span className="text-title text-zinc-400 uppercase hover:text-white cursor-help">
             Pts{' '}
-            <span className="text-sm font-bold text-zinc-100">{pct(driver.p_points)}</span>
+            <span className="font-mono tabular-nums text-body font-semibold text-zinc-200">{pct(driver.p_points)}</span>
           </span>
         </GlassInfo>
-        <span className="text-zinc-700 mx-1.5">|</span>
+        <span className="text-zinc-500 mx-1.5" aria-hidden="true">|</span>
         <GlassInfo hintKey="expectedPoints">
-          <span className="text-xs text-zinc-400 uppercase hover:text-white cursor-help">
+          <span className="text-title text-zinc-400 uppercase hover:text-white cursor-help">
             Ø{' '}
-            <span className="text-sm font-bold text-emerald-400">
+            <span className="font-mono tabular-nums text-body font-semibold text-emerald-300">
               {driver.expected_points.toFixed(1)}
             </span>
           </span>
@@ -1058,7 +1035,7 @@ const PredictedRow: React.FC<{
           never overflow at lg widths */}
       <div className="hidden xl:block shrink-0 ml-3 w-12 text-right">
         {gapToLeader > 0.25 ? (
-          <span className="text-sm font-mono text-zinc-400">−{gapToLeader.toFixed(0)}</span>
+          <span className="text-body font-mono tabular-nums text-zinc-400">−{gapToLeader.toFixed(0)}</span>
         ) : null}
       </div>
     </button>
@@ -1186,22 +1163,22 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
       {/* Loading overlay: whenever a prediction is being computed (tab switch
           or weekend change) a clear spinner covers the (stale) workspace */}
       {loading && (
-        <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm rounded-2xl">
-          <div className="flex flex-col items-center gap-3 px-8 py-6 rounded-2xl border border-white/[0.12] bg-zinc-950/90 shadow-[0_16px_48px_rgba(0,0,0,0.7)]">
-            <div className="h-8 w-8 rounded-full border-2 border-red-500 border-t-transparent animate-spin" />
-            <span className="text-[11px] font-mono tracking-widest text-zinc-300 uppercase">
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/55 rounded-2xl">
+          <Panel strong className="flex flex-col items-center gap-3 px-8 py-6">
+            <div className="h-8 w-8 rounded-full border-2 border-zinc-300 border-t-transparent animate-spin" />
+            <span className={T_TITLE}>
               Simulating 4,000 races…
             </span>
-          </div>
+          </Panel>
         </div>
       )}
       {/* Weekend selector + context ribbon */}
       <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-        <div className="relative flex items-center bg-white/[0.04] px-3 py-2 rounded-xl border border-white/[0.08]">
-          <Trophy size={14} className="text-yellow-400 mr-2 shrink-0" />
+        <div className="glass-control relative flex items-center px-3 py-2 rounded-xl">
+          <Trophy size={ICON.md} className="text-amber-400 mr-2 shrink-0" />
           <select
             aria-label="Grand Prix"
-            className="bg-transparent text-sm font-bold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400 rounded cursor-pointer pr-3"
+            className="bg-transparent text-body font-semibold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded cursor-pointer pr-3"
             value={selected?.session_key ?? ''}
             onChange={(e) => {
               const found = raceSessions.find((s) => s.session_key === Number(e.target.value));
@@ -1229,7 +1206,7 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
         {raceSessions.some(
           (s) => s.date_start >= now && !qualiDoneMeetings.has(s.meeting_key),
         ) && (
-          <span className="hidden xl:flex items-center gap-1.5 text-[10px] font-mono text-zinc-500">
+          <span className={`hidden xl:flex items-center gap-1.5 ${T_CAPTION}`}>
             upcoming races are locked until their qualifying has run
           </span>
         )}
@@ -1245,50 +1222,50 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
               }
             >
               <span
-                className={`cursor-help flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-mono font-bold border ${
+                className={`cursor-help flex items-center gap-1.5 px-3 py-2 rounded-xl text-body font-semibold ${
                   prediction.context.rain
-                    ? 'text-sky-300 bg-sky-500/10 border-sky-500/30'
-                    : 'text-zinc-200 bg-white/[0.04] border-white/[0.08]'
+                    ? INFO_BADGE
+                    : 'glass-control text-zinc-200'
                 }`}
               >
-                {prediction.context.rain ? <CloudRain size={14} /> : <Sun size={14} />}
-                {prediction.context.rain ? 'RAIN RISK' : 'DRY'}
+                {prediction.context.rain ? <CloudRain size={ICON.md} /> : <Sun size={ICON.md} />}
+                {prediction.context.rain ? 'Rain risk' : 'Dry'}
               </span>
             </GlassInfo>
             {prediction.context.track_temp != null && (
-              <span className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-mono text-zinc-200 bg-white/[0.04] border border-white/[0.08]">
-                <Thermometer size={14} className="text-zinc-500" />
-                {prediction.context.track_temp}°C Track
+              <span className="glass-control flex items-center gap-1.5 px-3 py-2 rounded-xl text-body text-zinc-200">
+                <Thermometer size={ICON.md} className="text-zinc-400" />
+                <span className="font-mono tabular-nums">{prediction.context.track_temp}°C</span> track
                 {prediction.context.air_temp != null && (
-                  <span className="text-zinc-500">/ {prediction.context.air_temp}°C Air</span>
+                  <span className="text-zinc-400">/ <span className="font-mono tabular-nums">{prediction.context.air_temp}°C</span> air</span>
                 )}
               </span>
             )}
             <GlassInfo hintKey="engine">
-              <span className="cursor-help flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-mono text-zinc-200 bg-white/[0.04] border border-white/[0.08] hover:border-white/[0.2]">
+              <span className="glass-control cursor-help flex items-center gap-1.5 px-3 py-2 rounded-xl text-body text-zinc-200">
                 <Cpu
-                  size={14}
+                  size={ICON.md}
                   className={
                     prediction.context.model_source.startsWith('xgboost')
                       ? 'text-emerald-400'
-                      : 'text-zinc-500'
+                      : 'text-zinc-400'
                   }
                 />
                 {prediction.context.model_source.startsWith('xgboost')
-                  ? 'XGBOOST + BASELINE'
-                  : 'BASELINE ENGINE'}
-                <span className="text-[9px] text-zinc-600 ml-1">MC ×4000</span>
+                  ? 'XGBoost + baseline'
+                  : 'Baseline engine'}
+                <span className="font-mono tabular-nums text-caption text-zinc-400 ml-1">MC ×4000</span>
               </span>
             </GlassInfo>
             {prediction.context.grid_provisional === true && (
               <span
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-[11px] font-mono text-amber-200 bg-amber-500/[0.07] border border-amber-500/25"
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-caption ${WARN_BADGE}`}
                 title="The grid is not the official starting grid, so grid penalties and pit-lane starts may be missing."
               >
-                <AlertTriangle size={13} className="shrink-0 text-amber-400" />
+                <AlertTriangle size={ICON.sm} className="shrink-0 text-amber-400" />
                 Provisional grid: penalties may be missing
                 {prediction.context.grid_source && (
-                  <span className="text-amber-200/60">({prediction.context.grid_source})</span>
+                  <span className="text-amber-300">({prediction.context.grid_source})</span>
                 )}
               </span>
             )}
@@ -1298,8 +1275,8 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
 
       {/* Error banner */}
       {error && (
-        <div role="alert" className="shrink-0 px-4 py-2.5 rounded-xl bg-red-950/70 border border-red-500/50 text-red-200 text-xs flex items-center gap-2">
-          <AlertTriangle size={14} className="shrink-0" />
+        <div role="alert" className={`shrink-0 px-4 py-2.5 ${ERROR_BOX} text-body flex items-center gap-2`}>
+          <AlertTriangle size={ICON.md} className="shrink-0" />
           <span className="min-w-0 break-words">
             {selected && !loading ? `${selected.country_name} (${selected.circuit_short_name}): ` : ''}
             {error}
@@ -1313,7 +1290,7 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
           {Array.from({ length: 9 }).map((_, i) => (
             <div
               key={i}
-              className="h-24 rounded-2xl bg-white/[0.02] border border-white/[0.04] animate-pulse"
+              className="h-24 rounded-2xl bg-white/[0.02] border border-white/[0.07] animate-pulse"
             />
           ))}
         </div>
@@ -1368,7 +1345,7 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
                   </div>
                 </>
               ) : (
-                <div className="w-full h-32 rounded-2xl bg-white/[0.02] border border-white/[0.04] animate-pulse" />
+                <div className="w-full h-32 rounded-2xl bg-white/[0.02] border border-white/[0.07] animate-pulse" />
               )}
             </div>
 
@@ -1387,9 +1364,9 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
                 onClose={() => setSelectedNumber(null)}
               />
             ) : (
-              <div className="flex-1 min-h-0 rounded-2xl border border-dashed border-white/[0.08] bg-white/[0.015] flex flex-col items-center justify-center gap-2 text-center p-6">
-                <MousePointerClick size={20} className="text-zinc-600" />
-                <p className="text-[13px] text-zinc-400">
+              <div className="flex-1 min-h-0 rounded-2xl border border-dashed border-white/[0.07] bg-white/[0.02] flex flex-col items-center justify-center gap-2 text-center p-6">
+                <MousePointerClick size={ICON.lg} className="text-zinc-400" />
+                <p className="text-body text-zinc-400">
                   Select any driver on the right or on the podium for the full prediction breakdown
                 </p>
               </div>
@@ -1397,13 +1374,13 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
           </div>
 
           {/* Right: full predicted grid */}
-          <div className="lg:col-span-5 flex flex-col min-h-0 overflow-hidden rounded-2xl border border-white/[0.08] bg-gradient-to-b from-white/[0.03] to-black/60 shadow-[0_16px_40px_rgba(0,0,0,0.5)] backdrop-blur-2xl">
-            <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4 bg-white/[0.02]">
+          <Panel className="lg:col-span-5 flex flex-col min-h-0 overflow-hidden">
+            <div className="flex items-center justify-between border-b border-white/[0.07] px-5 py-4 bg-white/[0.02]">
               <div>
-                <h3 className="text-base font-extrabold tracking-wider text-white uppercase">
-                  Predicted Race Outcome
+                <h3 className={HEADING}>
+                  Predicted race outcome
                 </h3>
-                <p className="text-xs font-medium text-zinc-400">
+                <p className={T_CAPTION}>
                   {[prediction.context.circuit, prediction.context.country].filter(Boolean).join(' · ') || '—'} — hover any number for
                   its meaning, click a row for the full breakdown
                 </p>
@@ -1425,7 +1402,7 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
                 />
               ))}
             </div>
-          </div>
+          </Panel>
         </div>
       )}
     </div>

@@ -60,7 +60,27 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background-color: #07080b;
+  background-color: #07080b; /* = f1.dark */
+}
+
+/* Current livery colour (team colour of the active driver). App.tsx writes it
+   on <html> so portalled layers (hover cards) inherit it too. Registered as a
+   <color> so it cross-fades at the same pace as the orbs instead of snapping.
+   The glass surfaces below read it for their rim and glow. */
+@property --livery {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #e10600;
+}
+
+:root {
+  transition: --livery 800ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    transition: none;
+  }
 }
 
 /* Team-coloured ambient blooms that drift and pulse with the selected driver */
@@ -165,5 +185,119 @@ body {
   to {
     opacity: 1;
     transform: scale(1);
+  }
+}
+
+/* ------------------------------------------------------------------------
+   Liquid Glass surfaces. ONE definition, three tiers.
+
+   Every layer is built from background layers and box-shadows only (no
+   pseudo-elements), so a surface never changes stacking or positioning:
+     background, top to bottom:
+       1. specular edge line  - 1px bright streak along the top edge, fading
+                                out toward the corners
+       2. sheen               - soft top-down white gradient
+       3. fill                - translucent dark tint
+     box-shadow, top to bottom:
+       1. inner top highlight - 1px inset white line (the glass "lip")
+       2. livery glow         - faint team-colour halo inside the rim
+       3. drop shadow         - depth; keeps the panel readable over the orbs
+     border: rim picks up --livery at low alpha; brightens on hover.
+
+   Blur budget: only .glass and .glass-strong blur the backdrop. .glass-control
+   never blurs, because controls always sit on an already blurred surface.
+   Do not put .glass directly over the animated circuit canvas.
+   ------------------------------------------------------------------------ */
+@layer components {
+  .glass,
+  .glass-strong {
+    background:
+      linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.34), transparent) center top / calc(100% - 28px) 1px no-repeat,
+      linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.02) 42%, rgba(255, 255, 255, 0) 100%),
+      rgba(13, 15, 22, 0.58);
+    -webkit-backdrop-filter: blur(20px) saturate(1.6);
+    backdrop-filter: blur(20px) saturate(1.6);
+    border: 1px solid color-mix(in srgb, var(--livery, #e10600) 20%, rgba(255, 255, 255, 0.07));
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.12),
+      inset 0 0 28px -12px color-mix(in srgb, var(--livery, #e10600) 24%, transparent),
+      0 14px 34px -16px rgba(0, 0, 0, 0.7);
+    transition: border-color 200ms ease, box-shadow 200ms ease;
+  }
+
+  .glass:hover,
+  .glass-strong:hover {
+    border-color: color-mix(in srgb, var(--livery, #e10600) 34%, rgba(255, 255, 255, 0.12));
+  }
+
+  /* Floating layers: modal, popovers, hover cards. More opaque and more blur
+     so text stays legible over whatever is behind them. */
+  .glass-strong {
+    background:
+      linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.5), transparent) center top / calc(100% - 28px) 1px no-repeat,
+      linear-gradient(160deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.03) 60%),
+      rgba(16, 19, 27, 0.8);
+    -webkit-backdrop-filter: blur(28px) saturate(1.8);
+    backdrop-filter: blur(28px) saturate(1.8);
+    border-color: color-mix(in srgb, var(--livery, #e10600) 28%, rgba(255, 255, 255, 0.14));
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.2),
+      inset 0 0 36px -12px color-mix(in srgb, var(--livery, #e10600) 28%, transparent),
+      0 18px 50px -10px rgba(0, 0, 0, 0.75);
+  }
+
+  /* Full-width top bar. Same recipe as .glass but only the bottom edge is
+     drawn (livery-tinted), no corner radius, no drop shadow. */
+  .glass-bar {
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0) 100%),
+      rgba(7, 8, 11, 0.62);
+    -webkit-backdrop-filter: blur(20px) saturate(1.6);
+    backdrop-filter: blur(20px) saturate(1.6);
+    border-bottom: 1px solid color-mix(in srgb, var(--livery, #e10600) 22%, rgba(255, 255, 255, 0.07));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  }
+
+  /* Small interactive chips, pills and fields inside a glass surface. No
+     blur (see budget above). */
+  .glass-control {
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.02)),
+      rgba(255, 255, 255, 0.02);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    transition: border-color 150ms ease, background-color 150ms ease;
+  }
+
+  .glass-control:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--livery, #e10600) 32%, rgba(255, 255, 255, 0.12));
+  }
+
+  /* Solid fallbacks: no backdrop-filter support, or the user asked for less
+     transparency. Opaque dark fill, same rim and highlights. */
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .glass,
+    .glass-strong,
+    .glass-bar {
+      background-color: #10131b;
+    }
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    .glass,
+    .glass-strong,
+    .glass-bar {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      background-color: #10131b;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .glass,
+    .glass-strong,
+    .glass-control {
+      transition: none;
+    }
   }
 }

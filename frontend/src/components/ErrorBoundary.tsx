@@ -1,5 +1,7 @@
 import { Component, ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { Panel } from './ui/Panel';
+import { ERROR_BOX, HEADING, ICON } from './detailStyles';
 
 interface Props {
   children: ReactNode;
@@ -27,15 +29,15 @@ export class ErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       return (
-        <div className="h-screen w-screen flex items-center justify-center bg-[#07080B] text-white p-6">
-          <div className="max-w-md w-full p-8 rounded-2xl border border-red-500/30 bg-[#0F1117] text-center space-y-4 shadow-2xl">
-            <div className="h-14 w-14 rounded-2xl bg-red-600/20 text-red-500 border border-red-500/40 flex items-center justify-center mx-auto">
-              <AlertTriangle size={28} />
+        <div className="h-screen w-screen flex items-center justify-center bg-f1-dark text-white p-6">
+          <Panel strong className="max-w-md w-full p-8 text-center space-y-4">
+            <div className={`h-14 w-14 ${ERROR_BOX} flex items-center justify-center mx-auto`}>
+              <AlertTriangle size={ICON.lg} />
             </div>
-            <h2 className="text-lg font-black tracking-wider text-white uppercase">
+            <h2 className={HEADING}>
               Dashboard Render Error
             </h2>
-            <p className="text-xs text-zinc-400 font-mono leading-relaxed bg-black/40 p-3 rounded-lg border border-white/[0.06] text-left break-all">
+            <p className="text-body text-zinc-300 font-mono leading-relaxed bg-black/30 p-3 rounded-lg border border-white/[0.07] text-left break-all">
               {this.state.error?.message || 'An unexpected rendering error occurred.'}
             </p>
             <button
@@ -43,12 +45,12 @@ export class ErrorBoundary extends Component<Props, State> {
                 this.setState({ hasError: false, error: null });
                 window.location.reload();
               }}
-              className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition-all flex items-center justify-center gap-2"
+              className="w-full py-2.5 rounded-xl bg-f1-red hover:bg-f1-red-hover text-white text-body font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 flex items-center justify-center gap-2"
             >
-              <RefreshCw size={14} />
+              <RefreshCw size={ICON.md} />
               <span>Reload Application</span>
             </button>
-          </div>
+          </Panel>
         </div>
       );
     }

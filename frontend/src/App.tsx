@@ -17,18 +17,29 @@ import {
 import { buildStandings, formatGap, formatTimeMMSS } from './utils/driver';
 import { Driver, DriverLap, DriverTrajectory, Session, TrackLayout } from './types/f1';
 import { ChevronRight, Power, CheckCircle, AlertTriangle } from 'lucide-react';
+import { Panel } from './components/ui/Panel';
+import { DISPLAY, ERROR_BOX, HEADING, ICON, LIVERY_DEFAULT, T_BODY, T_CAPTION, T_TITLE } from './components/detailStyles';
 
 /** Metric card contents: label, number and what it refers to.
  *  Typography matched to the Predictions tab (bigger, high-contrast). */
-function Stat({ label, value, note }: { label: string; value: React.ReactNode; note?: React.ReactNode }) {
+function Stat({
+  label,
+  value,
+  note,
+  mono = false,
+}: {
+  label: string;
+  value: React.ReactNode;
+  note?: React.ReactNode;
+  /** Mono tabular figures only for numbers and timings, never prose */
+  mono?: boolean;
+}) {
   return (
-    <div className="flex flex-col p-4 rounded-2xl border border-white/[0.08] bg-white/[0.03] backdrop-blur-xl">
-      <span className="text-[11px] font-mono text-zinc-400 uppercase tracking-wider block">{label}</span>
-      <span className="text-2xl font-mono font-black text-white leading-tight mt-1">{value}</span>
-      {note && (
-        <span className="text-xs font-mono text-zinc-400 mt-1">{note}</span>
-      )}
-    </div>
+    <Panel className="flex flex-col p-4">
+      <span className={`${T_TITLE} block`}>{label}</span>
+      <span className={`${DISPLAY} text-2xl mt-1 ${mono ? 'font-mono tabular-nums' : ''}`}>{value}</span>
+      {note && <span className={`${T_CAPTION} mt-1.5`}>{note}</span>}
+    </Panel>
   );
 }
 
@@ -234,7 +245,13 @@ export const App: React.FC = () => {
   const activeLiveryColor =
     (activeTab === 'predictions' ? predictionLiveryColor : null) ||
     selectedDriver?.team_colour ||
-    '#E10600';
+    LIVERY_DEFAULT;
+
+  // Publish the livery on <html> for the shared glass surfaces (--livery in
+  // index.css). On the root so portalled layers (hover cards) inherit it too.
+  useEffect(() => {
+    document.documentElement.style.setProperty('--livery', activeLiveryColor);
+  }, [activeLiveryColor]);
 
   // Stable callback so the memoised PredictionsPanel never re-renders
   // just because the App shell re-rendered
@@ -281,31 +298,31 @@ export const App: React.FC = () => {
 
   if (isShutDown) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[#07080B] text-white p-6 selection:bg-red-600">
-        <div className="max-w-md w-full p-8 rounded-2xl border border-white/[0.08] bg-black/60 backdrop-blur-2xl text-center space-y-4 shadow-2xl">
-          <div className="h-14 w-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mx-auto">
-            <CheckCircle size={28} />
+      <div className="h-screen w-screen flex items-center justify-center bg-f1-dark text-white p-6 selection:bg-f1-red">
+        <Panel strong className="max-w-md w-full p-8 text-center space-y-4">
+          <div className="h-14 w-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 flex items-center justify-center mx-auto">
+            <CheckCircle size={ICON.lg} />
           </div>
-          <h2 className="text-xl font-black tracking-wider text-white uppercase">
+          <h2 className={HEADING}>
             F1SION Stopped
           </h2>
-          <p className="text-xs text-zinc-400 leading-relaxed font-mono">
+          <p className={T_BODY}>
             The backend and frontend dev servers have been stopped.
           </p>
-          <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] text-left text-[11px] font-mono text-zinc-300 space-y-1">
-            <div className="text-zinc-500">To start F1SION again:</div>
-            <div className="text-red-400 font-bold">$ ./run_dev.sh</div>
-            <div className="text-[10px] text-zinc-400 pt-1">
+          <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.07] text-left text-caption text-zinc-300 space-y-1">
+            <div className="text-zinc-400">To start F1SION again:</div>
+            <div className="font-mono text-body font-semibold text-white">$ ./run_dev.sh</div>
+            <div className="text-caption text-zinc-400 pt-1">
               Run it from the project folder, then reload this page.
             </div>
           </div>
-        </div>
+        </Panel>
       </div>
     );
   }
 
   return (
-    <div className="relative h-screen w-screen flex flex-col bg-[#07080B] text-white overflow-hidden selection:bg-red-600 selection:text-white">
+    <div className="relative h-screen w-screen flex flex-col bg-f1-dark text-white overflow-hidden selection:bg-f1-red selection:text-white">
       <CursorGlow color={activeLiveryColor} />
 
       {/* Drifting team-colour ambient blooms */}
@@ -326,16 +343,16 @@ export const App: React.FC = () => {
 
       {/* Error notification banner */}
       {error && activeTab !== 'predictions' && (
-        <div className="mx-6 mt-3 px-4 py-2 rounded-xl bg-red-950/70 border border-red-500/50 text-red-200 text-xs flex items-center justify-between z-40 backdrop-blur-md">
+        <div className={`mx-6 mt-3 px-4 py-2 ${ERROR_BOX} text-body flex items-center justify-between gap-3 z-40`}>
           <span className="flex items-center gap-2">
-            <AlertTriangle size={14} className="shrink-0" />
+            <AlertTriangle size={ICON.md} className="shrink-0" />
             {error}
           </span>
           <button
             onClick={() => setError(null)}
-            className="text-[11px] font-mono underline hover:text-white"
+            className="text-caption font-semibold underline hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded"
           >
-            DISMISS
+            Dismiss
           </button>
         </div>
       )}
@@ -355,7 +372,7 @@ export const App: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <Stat
             label="CIRCUIT"
-            value={selectedSession ? selectedSession.circuit_short_name : '...'}
+            value={selectedSession ? selectedSession.circuit_short_name : '—'}
             note={selectedSession
               ? new Date(selectedSession.date_start).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
               : undefined}
@@ -364,6 +381,7 @@ export const App: React.FC = () => {
           <Stat
             label="SESSION POLE"
             value={layout?.lap_duration ? formatTimeMMSS(layout.lap_duration) : '--.---'}
+            mono
             note={
               drivers[0]
                 ? `${drivers[0].name_acronym} · ${drivers[0].team_name}`
@@ -373,7 +391,8 @@ export const App: React.FC = () => {
 
           <Stat
             label={selectedDriver ? `${selectedDriver.name_acronym} LAP` : 'ACTIVE DRIVER LAP'}
-            value={driverLap?.lap_duration ? formatTimeMMSS(driverLap.lap_duration) : 'CALCULATING...'}
+            value={driverLap?.lap_duration ? formatTimeMMSS(driverLap.lap_duration) : 'Calculating…'}
+            mono={!!driverLap?.lap_duration}
             note={
               driverLap?.lap_duration && layout?.lap_duration
                 ? driverLap.lap_duration - (layout.lap_duration ?? 0) <= 0.0005
@@ -423,26 +442,27 @@ export const App: React.FC = () => {
 
       {/* Shutdown Confirmation Modal */}
       {showShutdownModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4">
-          <div
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <Panel
+            strong
             role="alertdialog"
             aria-modal="true"
             aria-labelledby="shutdown-title"
-            className="max-w-sm w-full p-6 rounded-2xl border border-red-500/30 bg-[#0F1117] text-center space-y-4 shadow-[0_16px_50px_rgba(0,0,0,0.9)]"
+            className="max-w-sm w-full p-6 text-center space-y-4"
             style={{ animation: 'fadeInScale 150ms ease-out' }}
           >
-            <div className="h-12 w-12 rounded-2xl bg-red-600/20 text-red-500 flex items-center justify-center mx-auto border border-red-500/40">
-              <AlertTriangle size={24} />
+            <div className={`h-12 w-12 ${ERROR_BOX} flex items-center justify-center mx-auto`}>
+              <AlertTriangle size={ICON.lg} />
             </div>
             <div>
-              <h3 id="shutdown-title" className="text-base font-bold text-white uppercase tracking-wider">
+              <h3 id="shutdown-title" className={HEADING}>
                 Shut Down F1SION?
               </h3>
-              <p className="text-xs text-zinc-400 mt-1 font-mono">
-                This stops the backend and the frontend dev server. Restart with ./run_dev.sh.
+              <p className={`${T_BODY} mt-1`}>
+                This stops the backend and the frontend dev server. Restart with <span className="font-mono">./run_dev.sh</span>.
               </p>
               {shutdownError && (
-                <p role="alert" className="text-xs text-red-300 mt-2 font-mono break-words">
+                <p role="alert" className="text-body text-red-300 mt-2 break-words">
                   Shutdown failed: {shutdownError}
                 </p>
               )}
@@ -451,20 +471,20 @@ export const App: React.FC = () => {
               <button
                 ref={cancelShutdownRef}
                 onClick={closeShutdownModal}
-                className="flex-1 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-300 hover:text-white text-xs font-bold transition-all"
+                className="glass-control flex-1 py-2 rounded-xl text-zinc-200 hover:text-white text-body font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
               >
                 Cancel
               </button>
               <button
                 onClick={handleConfirmShutdown}
                 disabled={isShuttingDown}
-                className="flex-1 py-2 disabled:opacity-60 disabled:cursor-wait rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition-all shadow-[0_0_15px_rgba(225,6,0,0.4)] flex items-center justify-center gap-1.5"
+                className="flex-1 py-2 disabled:opacity-60 disabled:cursor-wait rounded-xl bg-f1-red hover:bg-f1-red-hover text-white text-body font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 flex items-center justify-center gap-1.5"
               >
-                <Power size={13} />
+                <Power size={ICON.sm} />
                 <span>{isShuttingDown ? 'Stopping…' : 'Shut Down'}</span>
               </button>
             </div>
-          </div>
+          </Panel>
         </div>
       )}
     </div>
