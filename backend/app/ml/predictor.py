@@ -3,8 +3,9 @@
 Combines a transparent, deterministic baseline (weighted pace-index over
 practice/qualifying deltas, long-run pace, track history and recent form)
 with an optional trained XGBoost artifact. When a trained model is
-available it provides the primary expected-position estimate; otherwise
-the baseline takes over — so predictions always work.
+usable for every driver, expected positions are a 70/30 blend of the
+XGBoost estimate and the baseline; otherwise the baseline alone is used
+— so predictions always work.
 
 Positional uncertainty (P(win), P(podium), P(points)) is estimated with a
 lightweight Monte-Carlo simulation over the pace scores.
@@ -12,14 +13,22 @@ lightweight Monte-Carlo simulation over the pace scores.
 
 from __future__ import annotations
 
+import logging
 import pickle
 import random
 from pathlib import Path
 from typing import Any, Optional
 
+logger = logging.getLogger(__name__)
+
 ARTIFACT_PATH = Path(__file__).resolve().parent / "artifacts" / "race_model.pkl"
 
-from app.ml.features import F1_POINTS  # noqa: E402  (shared points table)
+from app.ml.features import F1_POINTS, FEATURE_SCHEMA_VERSION  # noqa: E402
+
+# Weight of the XGBoost estimate in the served blend (the rest is the
+# deterministic baseline). Single source for predict_race and the evaluation.
+BLEND_ML_WEIGHT = 0.7
+BLEND_BASELINE_WEIGHT = round(1.0 - BLEND_ML_WEIGHT, 6)  # exactly 0.3
 
 # Component weights of the baseline pace-index. Each feature is normalised
 # into a rank between 0 (fastest/best) and 1 (slowest/worst) among drivers
@@ -168,41 +177,124 @@ ML_FEATURES = [
     "rain",
 ]
 
-FEATURE_MEDIANS = {
+# Single source of truth for the *fallback* imputation constants. Training
+# (scripts/train_model.py) computes the medians of its own training rows and
+# stores them in the artifact bundle as ``feature_medians``; inference prefers
+# those and only falls back to these constants for older bundles or features
+# the bundle does not cover. Imputation happens only inside the model input
+# row: the feature bundle keeps ``None`` and ``data_quality`` stays visible.
+FEATURE_MEDIANS: dict[str, float] = {
+    "grid_position": 11.0,
     "quali_delta": 0.6,
     "practice_delta": 0.8,
     "long_run_delta": 0.7,
+    "track_races": 0.0,
     "track_avg_finish": 11.0,
     "track_best": 9.0,
     "form_avg_finish": 11.0,
 }
+DEFAULT_FILL = 11.0  # last-resort fill for a feature without any median
+
+
+_MODEL_CACHE: dict[str, Any] = {"key": None, "bundle": None}
+
+
+def _reject(reason: str) -> None:
+    logger.warning("Ignoring model artifact %s: %s (serving baseline)", ARTIFACT_PATH, reason)
+
+
+def _validate_bundle(bundle: Any) -> Optional[str]:
+    """Returns a rejection reason, or None when the bundle is usable."""
+    if not isinstance(bundle, dict):
+        return f"bundle is {type(bundle).__name__}, expected dict"
+    if "model" not in bundle or "feature_names" not in bundle:
+        return "bundle lacks 'model' or 'feature_names'"
+    names = bundle["feature_names"]
+    if not isinstance(names, (list, tuple)) or not names or not set(names) <= set(ML_FEATURES):
+        return f"feature_names {names!r} not a non-empty subset of ML_FEATURES"
+    version = bundle.get("feature_schema_version")
+    if version != FEATURE_SCHEMA_VERSION:
+        return f"feature_schema_version {version!r} != running code {FEATURE_SCHEMA_VERSION}"
+    verdict = ((bundle.get("cv_report") or {}).get("headline") or {}).get("verdict")
+    if verdict != "ship":
+        return f"embedded evaluation verdict is {verdict!r}, not 'ship' (stale or unevaluated artifact)"
+    trained = (bundle.get("versions") or {}).get("xgboost")
+    if trained:
+        try:
+            import xgboost
+
+            if str(trained).split(".")[0] != str(xgboost.__version__).split(".")[0]:
+                return f"trained with xgboost {trained}, installed {xgboost.__version__}"
+        except Exception as exc:  # noqa: BLE001
+            return f"xgboost unavailable: {exc!r}"
+    return None
 
 
 def load_model() -> Optional[dict[str, Any]]:
-    """Loads the trained model artifact when present and non-corrupt."""
-    if not ARTIFACT_PATH.exists():
-        return None
+    """Loads the trained model artifact when present and valid.
+
+    The pickle is only ever read from ``ARTIFACT_PATH``, a local file
+    produced by ``scripts/train_model.py`` on this machine (gitignored,
+    never committed or downloaded) -- unpickling untrusted files is unsafe.
+    The result is cached by (path, mtime, size), so a retrained artifact is
+    picked up without a restart. Rejected (logged, ignored) are bundles that
+    are corrupt or not a dict, lack ``model``/``feature_names``, use unknown
+    features, were built for another ``FEATURE_SCHEMA_VERSION``, do not
+    embed a ``cv_report.headline.verdict == "ship"``, or were trained with
+    another xgboost major version.
+    """
+    path = ARTIFACT_PATH
     try:
-        with open(ARTIFACT_PATH, "rb") as f:
-            bundle = pickle.load(f)
-        if "model" not in bundle or "feature_names" not in bundle:
-            return None
-        return bundle
-    except Exception:
+        stat = path.stat()
+    except FileNotFoundError:
+        _MODEL_CACHE.update(key=None, bundle=None)
         return None
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if _MODEL_CACHE["key"] == key:
+        return _MODEL_CACHE["bundle"]
+    bundle: Optional[dict[str, Any]] = None
+    try:
+        with open(path, "rb") as f:
+            loaded = pickle.load(f)
+        reason = _validate_bundle(loaded)
+        if reason:
+            _reject(reason)
+        else:
+            bundle = loaded
+            logger.info(
+                "Loaded model artifact %s (trained_at=%s, seasons=%s, features=%s)",
+                path, bundle.get("trained_at"), bundle.get("seasons"), bundle.get("feature_names"),
+            )
+    except Exception as exc:  # noqa: BLE001
+        _reject(f"unreadable/corrupt pickle ({exc!r})")
+    _MODEL_CACHE.update(key=key, bundle=bundle)
+    return bundle
 
 
-def _ml_row(d: dict[str, Any], rain: bool) -> list[float]:
-    """Builds one model input row with median-imputation for gaps."""
+def impute_value(name: str, medians: Optional[dict[str, float]] = None) -> float:
+    """Fill value for a missing model feature (bundle medians first)."""
+    if medians and medians.get(name) is not None:
+        return float(medians[name])
+    return float(FEATURE_MEDIANS.get(name, DEFAULT_FILL))
+
+
+def _ml_row(
+    d: dict[str, Any],
+    rain: bool,
+    medians: Optional[dict[str, float]] = None,
+) -> list[float]:
+    """Builds one model input row (``ML_FEATURES`` order) with imputation.
+
+    Shared by training and inference so both impute identically. ``rain``
+    is the weekend's pre-race wet flag (see ``features.build_weekend_features``).
+    """
     row: list[float] = []
     for name in ML_FEATURES:
         if name == "rain":
             row.append(1.0 if rain else 0.0)
             continue
         value = d.get(name)
-        if value is None:
-            value = FEATURE_MEDIANS.get(name, 12.0)
-        row.append(float(value))
+        row.append(float(value) if value is not None else impute_value(name, medians))
     return row
 
 
@@ -218,10 +310,11 @@ def ml_scores(
     try:
         model = bundle["model"]
         names = bundle["feature_names"]
+        medians = bundle.get("feature_medians")
         rows = []
         usable_numbers = []
         for d in drivers:
-            row_dict = dict(zip(ML_FEATURES, _ml_row(d, rain)))
+            row_dict = dict(zip(ML_FEATURES, _ml_row(d, rain, medians)))
             try:
                 rows.append([row_dict[f] for f in names])
                 usable_numbers.append(d["driver_number"])
@@ -298,6 +391,7 @@ def monte_carlo(
                 counts[n][2] += 1
                 point_tally[n] += _points_for(pos)
 
+    field_size = len(driver_numbers)
     result: dict[int, dict[str, Any]] = {}
     for n, (wins, podiums, points_top10, _) in counts.items():
         finishes = sorted(finish_positions[n])
@@ -307,7 +401,8 @@ def monte_carlo(
             "p_points": points_top10 / runs,
             "expected_points": point_tally[n] / runs,
             "p_dnf": 1.0 - len(finishes) / runs,
-            "position_histogram": [finishes.count(p) / runs for p in range(1, 21)],
+            # One bin per grid slot of THIS field (P1..PN; 22 cars from 2026).
+            "position_histogram": [finishes.count(p) / runs for p in range(1, field_size + 1)],
             "position_percentiles": {
                 "p10": _percentile(finishes, 10),
                 "p25": _percentile(finishes, 25),
@@ -331,9 +426,10 @@ def _points_for(position: int) -> int:
 async def predict_race(features: dict[str, Any]) -> dict[str, Any]:
     """Turns a weekend feature bundle into the final prediction payload.
 
-    Hybrid strategy: use the XGBoost artifact as the primary expected-
-    position source when available and complete; otherwise (or partially)
-    fall back to the deterministic baseline and merge.
+    Hybrid strategy: when the XGBoost artifact is usable for every driver,
+    expected positions are a 70/30 ML/baseline blend; if it is missing or
+    unusable for any driver, the whole race falls back to the deterministic
+    baseline (no partial merge).
     """
     drivers: list[dict[str, Any]] = [
         d for d in features["drivers"] if d.get("driver_number") is not None
@@ -359,7 +455,7 @@ async def predict_race(features: dict[str, Any]) -> dict[str, Any]:
             # Blend the learned estimate with the baseline (70/30) for
             # robustness on brand-new weekends with sparse features.
             for n in expected_positions:
-                expected_positions[n] = 0.7 * ml[n] + 0.3 * expected_positions[n]
+                expected_positions[n] = BLEND_ML_WEIGHT * ml[n] + BLEND_BASELINE_WEIGHT * expected_positions[n]
 
     # Per-driver DNF rate from the current season's session results, shrunk
     # toward the fleet baseline (races are few — one DNS/DNF must not imply
@@ -428,7 +524,7 @@ async def predict_race(features: dict[str, Any]) -> dict[str, Any]:
     engine = {
         "model_source": source,
         "ml_used": ml_used,
-        "blend": {"ml": 0.7, "baseline": 0.3} if ml_used else None,
+        "blend": {"ml": BLEND_ML_WEIGHT, "baseline": BLEND_BASELINE_WEIGHT} if ml_used else None,
         "mode": "rain" if rain else "dry",
         "weights": weights_active,
         "sigma": RAIN_SIGMA if rain else BASE_SIGMA,

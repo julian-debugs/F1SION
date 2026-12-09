@@ -4,6 +4,7 @@ import { CircuitMap } from './components/CircuitMap';
 import { Leaderboard } from './components/Leaderboard';
 import { PredictionsPanel } from './components/PredictionsPanel';
 import {
+  fetchHealth,
   fetchDriverLap,
   fetchDrivers,
   fetchFastestLapPerDriver,
@@ -82,6 +83,36 @@ export const App: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [showShutdownModal, setShowShutdownModal] = useState<boolean>(false);
   const [isShutDown, setIsShutDown] = useState<boolean>(false);
+  const [shutdownEnabled, setShutdownEnabled] = useState<boolean>(false);
+  const [shutdownError, setShutdownError] = useState<string | null>(null);
+  const [isShuttingDown, setIsShuttingDown] = useState<boolean>(false);
+  const cancelShutdownRef = useRef<HTMLButtonElement>(null);
+
+  // 0. Ask the backend whether the STOP action is available (only when
+  // started via ./run_dev.sh). Any failure means "not enabled".
+  useEffect(() => {
+    // Retries with backoff (1s, 2s, 4s, 8s) in case the backend is still
+    // starting; stops on first success, timers are cleared on unmount.
+    const MAX_ATTEMPTS = 5;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = (n: number) => {
+      fetchHealth()
+        .then((h) => { if (!cancelled) setShutdownEnabled(h.shutdown_enabled === true); })
+        .catch(() => {
+          if (cancelled) return;
+          setShutdownEnabled(false);
+          if (n + 1 < MAX_ATTEMPTS) {
+            timer = setTimeout(() => attempt(n + 1), 1000 * 2 ** n);
+          }
+        });
+    };
+    attempt(0);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, []);
 
   // 1. Initial load: fetch 2026 Qualifying sessions only
   useEffect(() => {
@@ -217,30 +248,42 @@ export const App: React.FC = () => {
     setPredictionLiveryColor(color || null);
   }, []);
 
-  const handleConfirmShutdown = async () => {
+  const closeShutdownModal = useCallback(() => {
     setShowShutdownModal(false);
-    setIsShutDown(true);
-    await shutdownServer();
+    setShutdownError(null);
+  }, []);
+
+  const openShutdownModal = useCallback(() => {
+    setShutdownError(null);
+    setShowShutdownModal(true);
+  }, []);
+
+  const handleConfirmShutdown = async () => {
+    if (isShuttingDown) return;
+    setIsShuttingDown(true);
+    setShutdownError(null);
+    try {
+      await shutdownServer();
+      setShowShutdownModal(false);
+      setIsShutDown(true);
+    } catch (err: unknown) {
+      // Keep the modal open and show why the server refused
+      setShutdownError(err instanceof Error ? err.message : 'Shutdown failed');
+    } finally {
+      setIsShuttingDown(false);
+    }
   };
 
-  // Poll for backend revival after shutdown so user can seamlessly reconnect
+  // Modal: focus Cancel (the safe action) on open, Escape closes
   useEffect(() => {
-    if (!isShutDown) return;
-
-    const interval = setInterval(async () => {
-      try {
-        const res = await fetch('/api/health');
-        if (res.ok) {
-          clearInterval(interval);
-          window.location.reload();
-        }
-      } catch {
-        // Still offline, continue polling
-      }
-    }, 1500);
-
-    return () => clearInterval(interval);
-  }, [isShutDown]);
+    if (!showShutdownModal) return;
+    cancelShutdownRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeShutdownModal();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showShutdownModal, closeShutdownModal]);
 
   if (isShutDown) {
     return (
@@ -253,21 +296,15 @@ export const App: React.FC = () => {
             F1SION Stopped
           </h2>
           <p className="text-xs text-zinc-400 leading-relaxed font-mono">
-            Backend &amp; development processes were terminated cleanly.
+            The backend and frontend dev servers have been stopped.
           </p>
           <div className="p-3 rounded-xl bg-white/[0.02] border border-white/[0.06] text-left text-[11px] font-mono text-zinc-300 space-y-1">
             <div className="text-zinc-500">To start F1SION again:</div>
             <div className="text-red-400 font-bold">$ ./run_dev.sh</div>
             <div className="text-[10px] text-zinc-400 pt-1">
-              (This page will automatically reconnect once the server is back online)
+              Run it from the project folder, then reload this page.
             </div>
           </div>
-          <button
-            onClick={() => window.location.reload()}
-            className="w-full py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.15] text-white text-xs font-bold transition-all"
-          >
-            Reconnect Now
-          </button>
         </div>
       </div>
     );
@@ -292,7 +329,8 @@ export const App: React.FC = () => {
         year={selectedSession?.year || 2026}
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        onShutdownRequest={() => setShowShutdownModal(true)}
+        shutdownEnabled={shutdownEnabled}
+        onShutdownRequest={openShutdownModal}
       />
 
       {/* Error notification banner */}
@@ -391,6 +429,9 @@ export const App: React.FC = () => {
       {showShutdownModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4">
           <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="shutdown-title"
             className="max-w-sm w-full p-6 rounded-2xl border border-red-500/30 bg-[#0F1117] text-center space-y-4 shadow-[0_16px_50px_rgba(0,0,0,0.9)]"
             style={{ animation: 'fadeInScale 150ms ease-out' }}
           >
@@ -398,26 +439,33 @@ export const App: React.FC = () => {
               <AlertTriangle size={24} />
             </div>
             <div>
-              <h3 className="text-base font-bold text-white uppercase tracking-wider">
+              <h3 id="shutdown-title" className="text-base font-bold text-white uppercase tracking-wider">
                 Shut Down F1SION?
               </h3>
               <p className="text-xs text-zinc-400 mt-1 font-mono">
-                This will gracefully terminate all backend and development server processes.
+                This stops the backend and the frontend dev server. Restart with ./run_dev.sh.
               </p>
+              {shutdownError && (
+                <p role="alert" className="text-xs text-red-300 mt-2 font-mono break-words">
+                  Shutdown failed: {shutdownError}
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-3 pt-2">
               <button
-                onClick={() => setShowShutdownModal(false)}
+                ref={cancelShutdownRef}
+                onClick={closeShutdownModal}
                 className="flex-1 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-300 hover:text-white text-xs font-bold transition-all"
               >
                 Cancel
               </button>
               <button
                 onClick={handleConfirmShutdown}
-                className="flex-1 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition-all shadow-[0_0_15px_rgba(225,6,0,0.4)] flex items-center justify-center gap-1.5"
+                disabled={isShuttingDown}
+                className="flex-1 py-2 disabled:opacity-60 disabled:cursor-wait rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition-all shadow-[0_0_15px_rgba(225,6,0,0.4)] flex items-center justify-center gap-1.5"
               >
                 <Power size={13} />
-                <span>Shut Down</span>
+                <span>{isShuttingDown ? 'Stopping…' : 'Shut Down'}</span>
               </button>
             </div>
           </div>

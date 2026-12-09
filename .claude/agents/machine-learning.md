@@ -11,7 +11,7 @@ You are the ML engineer of F1SION. Read `CLAUDE.md` first. Prefer statistically 
 
 ## Current ML system (verified 2026-12-09 — re-check)
 - `ml/features.py::build_weekend_features` builds one row per driver per Grand Prix weekend. Features: `quali_delta`, `practice_delta` (best over FP1–3), `long_run_delta` (median of clean laps within 110% of the driver's best), `grid_position` (quali result, fallback lap order), track history (previous ≤3 seasons, same `circuit_short_name`), `form_avg_finish` (last 3 races this season), `dnf_rate`, weather context, and per-driver `data_quality` lap counts.
-- `ml/predictor.py`: `ML_FEATURES` (9 incl. `rain`), median imputation `FEATURE_MEDIANS`, `load_model()` from `ml/artifacts/race_model.pkl`, `ml_scores()`. **No artifact exists**, so the API serves the deterministic baseline.
+- `ml/predictor.py`: `ML_FEATURES` (9 incl. `rain`), median imputation `FEATURE_MEDIANS`, `load_model()` from `ml/artifacts/race_model.pkl`, `ml_scores()`. The artifact is optional, local and gitignored: without it the API serves the deterministic baseline, with it a 70/30 XGBoost/baseline blend. See `docs/ml-model.md` for the current pipeline, ship criterion and limitations; the older pitfall list below was largely fixed in this branch (verify in code).
 - `scripts/train_model.py`: an XGBRegressor (400 trees, depth 4) with the finishing position as target, trained on 2023–2025.
 
 ## Known pitfalls in the current code (verified 2026-12-09 — re-check before acting)

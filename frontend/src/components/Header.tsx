@@ -9,6 +9,8 @@ interface HeaderProps {
   year: number;
   activeTab: string;
   onSelectTab: (tab: string) => void;
+  /** Render the STOP button only when the backend reports shutdown_enabled */
+  shutdownEnabled: boolean;
   onShutdownRequest: () => void;
 }
 
@@ -20,6 +22,7 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
   year,
   activeTab,
   onSelectTab,
+  shutdownEnabled,
   onShutdownRequest,
 }) {
   const tabs = [
@@ -109,15 +112,18 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
             </select>
           </div>
 
-          {/* Clean Shutdown / Power Button */}
-          <button
-            onClick={onShutdownRequest}
-            title="Shut Down F1SION Session Cleanly"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-red-500/30 bg-red-600/10 hover:bg-red-600 text-red-400 hover:text-white transition-all shadow-sm hover:shadow-[0_0_15px_rgba(239,68,68,0.5)] active:scale-95 text-xs font-bold font-mono"
-          >
-            <Power size={13} />
-            <span className="hidden md:inline">STOP</span>
-          </button>
+          {/* Clean Shutdown / Power Button: only when started via ./run_dev.sh */}
+          {shutdownEnabled && (
+            <button
+              onClick={onShutdownRequest}
+              title="Stop the F1SION dev session (backend and frontend)"
+              aria-label="Stop F1SION dev session"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-red-500/30 bg-red-600/10 hover:bg-red-600 text-red-400 hover:text-white transition-all shadow-sm hover:shadow-[0_0_15px_rgba(239,68,68,0.5)] active:scale-95 text-xs font-bold font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+            >
+              <Power size={13} aria-hidden />
+              <span className="hidden md:inline">STOP</span>
+            </button>
+          )}
         </div>
       </div>
     </header>

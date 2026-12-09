@@ -9,7 +9,7 @@
 
 **Beyond the race, into the data.**
 
-An F1 analytics, prediction and simulation platform. F1SION combines live session data, an interactive circuit map, and machine-learning-based race predictions (XGBoost + Monte-Carlo simulation).
+An F1 analytics, prediction and simulation platform. F1SION combines live session data, an interactive circuit map, and race predictions (deterministic baseline, optional XGBoost blend, Monte-Carlo simulation).
 
 ---
 
@@ -60,17 +60,15 @@ This project is licensed under the **MIT License** - see the [LICENSE](LICENSE) 
 flowchart TD
     subgraph DataSources["Data Ingestion"]
         F1["OpenF1 REST API & Telemetry"]
-        FastF1["FastF1 Live Timing Mirror"]
     end
 
     subgraph Backend["Python Backend (FastAPI)"]
         Cache[("Disk Cache\n(JSON)")]
         Client["OpenF1 Async Client\n(Normalized Coordinates & Timings)"]
-        ML["Machine Learning Engine\n(Quali & Race Predictions)"]
+        ML["Race Prediction Engine\n(baseline or optional XGBoost + Monte-Carlo)"]
         API["REST API Endpoints"]
-        
+
         F1 --> Client
-        FastF1 --> Client
         Client <--> Cache
         Client --> API
         Client --> ML
@@ -81,12 +79,14 @@ flowchart TD
         Map["CircuitMap (SVG + Canvas)\n60 FPS Interpolation"]
         Grid["Driver Grid & Livery Leaderboard"]
         Preds["ML Prediction Panels"]
-        
+
         API --> Map
         API --> Grid
         API --> Preds
     end
 ```
+
+The running app reads only the OpenF1 API. FastF1 is used solely by the exploration script `backend/scripts/explore_f1.py`, outside the request path.
 
 ---
 
@@ -97,11 +97,22 @@ flowchart TD
 - **Node.js 18+** & `npm`
 
 ### 1. Run Development Servers
-You can start both the FastAPI backend and Vite frontend simultaneously:
+Install the backend and frontend dependencies first (see below), then start both servers:
 
 ```bash
 ./run_dev.sh
 ```
+
+`run_dev.sh` starts uvicorn on `127.0.0.1:8000` and Vite on `localhost:5173` (strict port). It needs `backend/.venv` and `frontend/node_modules` to exist, uses `lsof` to check ports, and opens the browser unless `F1SION_NO_BROWSER=1`. It refuses to start if ports 8000 or 5173 are in use and never kills processes it did not start. Each session records its PIDs and their start times in `.run/f1sion.pid`, and `stop.sh` signals only processes that still match that record. Stop with Ctrl+C, the STOP button in the header, or `./stop.sh` from another terminal.
+
+The STOP button and `POST /api/shutdown` exist only in a session started by `run_dev.sh`. Running uvicorn yourself leaves shutdown disabled.
+
+| Variable | Set by | Effect |
+|---|---|---|
+| `F1SION_ALLOW_SHUTDOWN` | `run_dev.sh` (`1`) | Enables `POST /api/shutdown`. Only the exact value `1` counts. `GET /api/health` reports the result as `shutdown_enabled`. |
+| `F1SION_SUPERVISOR_PID` | `run_dev.sh` | PID that a shutdown signals; the runner's trap then stops backend and Vite. If it is missing or not running, only the backend stops. |
+| `F1SION_CORS_ORIGINS` | you (optional) | Comma-separated allowed browser origins. Default: `http://localhost:5173,http://127.0.0.1:5173`. `*` is ignored. |
+| `F1SION_NO_BROWSER` | you (optional) | `1` skips opening the browser in `run_dev.sh`. |
 
 Or start them individually:
 
@@ -125,6 +136,45 @@ npm run dev
 
 ---
 
+## 🧪 Testing
+
+Backend (pytest), from an activated `backend/.venv`:
+
+```bash
+pip install -r requirements-dev.txt   # once
+python -m pytest -q
+```
+
+Frontend (vitest):
+
+```bash
+cd frontend
+npm test
+```
+
+The test suites never call the live OpenF1 API: `backend/tests/conftest.py` makes any outbound httpx request fail. Backend tests cover the shutdown guard, health flag and CORS policy, and the offline ML pipeline (`backend/tests/test_ml_pipeline.py`). Frontend tests live in `frontend/src/**/*.test.ts(x)`. Type check and build: `npm run build`.
+
+---
+
+## Race Model (ML)
+
+`/api/predictions/race` always computes a deterministic pace-index baseline from practice, qualifying, grid, track history and recent form. An XGBoost model can be trained locally. When a valid artifact exists, the served expected position is a 70/30 blend of the model and the baseline (`engine.ml_used = true`). A Monte-Carlo simulation (4,000 runs, fixed seed) produces the win, podium and points probabilities. A fresh clone has no artifact and serves the baseline.
+
+Training is gated by the evaluation. The artifact is written only if the evaluation verdict is `ship`:
+
+```bash
+cd backend
+.venv/bin/python scripts/ml_dataset.py --years 2023 2024 2025 2026   # collect from OpenF1 (network, cached)
+.venv/bin/python scripts/evaluate_model.py                           # offline evaluation -> eval_report.json
+.venv/bin/python scripts/train_model.py                              # writes race_model.pkl only if verdict = ship
+```
+
+The artifact and report are local and gitignored. Never load the pickle from any file other than the one `train_model.py` writes.
+
+**Results (summary).** On 92 held-out Grand Prix races from 2023-2026, using leave-one-season-out with nested model selection, the 70/30 blend had a mean per-race Spearman of 0.7083 against 0.6958 for the baseline, and a mean rank-MAE of 3.0993 against 3.2119. A sign test gives p = 0.014 for the rank-MAE difference and p = 0.29 for the Spearman difference. The blend beat the baseline on both metrics in three of four held-out seasons; 2026 was lost on both. Forward chaining over 2024-2026 (70 races) points the same way, with p = 0.12 (Spearman) and p = 0.07 (rank-MAE). Raw XGBoost alone did not beat the baseline on Spearman, so the gain comes from the blend. The pre-declared ship criterion returned `ship`. That is a narrow pass, not evidence of forecasting accuracy. The 2026 rule reset is not validated, 2023 has no track history, the rain feature had a negligible, mixed effect, and the shipped hyper-parameters were not evaluated on a held-out season. Protocol, tables and limitations: [docs/ml-model.md](docs/ml-model.md).
+
+---
+
 ## 📁 Repository Structure
 
 ```text
@@ -132,13 +182,18 @@ f1sion/
 ├── backend/
 │   ├── app/
 │   │   ├── api/             # FastAPI REST route definitions
-│   │   ├── data/            # OpenF1 & telemetry extraction client
-│   │   ├── ml/              # Model training, feature pipelines & inference
+│   │   ├── data/            # OpenF1 client and disk cache
+│   │   ├── ml/              # Weekend features, race predictor (baseline / XGBoost blend, Monte-Carlo), training helpers
+│   │   │   └── artifacts/   # Local model + evaluation report (git-ignored, optional)
 │   │   ├── models/          # Pydantic schemas and data contracts
+│   │   ├── config.py        # F1SION_* environment settings (CORS origins, shutdown flag)
 │   │   └── main.py          # ASGI application entrypoint
-│   ├── cache/               # Local cache for instant (<10ms) responses
-│   ├── scripts/             # Data exploration & model validation scripts
-│   └── requirements.txt     # Python dependencies
+│   ├── cache/               # Local OpenF1 cache and ML dataset (git-ignored)
+│   ├── scripts/             # ml_dataset.py, evaluate_model.py, train_model.py, explore_f1.py (FastF1 exploration)
+│   ├── tests/               # pytest suite (network access blocked), incl. test_ml_pipeline.py
+│   ├── pytest.ini           # pytest configuration
+│   ├── requirements.txt     # Python runtime dependencies
+│   └── requirements-dev.txt # adds pytest and pytest-asyncio
 │
 ├── frontend/
 │   ├── public/
@@ -147,13 +202,20 @@ f1sion/
 │   │   ├── components/      # CircuitMap, Leaderboard, Header, ErrorBoundary
 │   │   ├── services/        # Typed API clients
 │   │   ├── types/           # TypeScript data interfaces
+│   │   ├── utils/           # Helper functions (with *.test.ts files)
 │   │   ├── App.tsx          # Main dashboard container
 │   │   └── main.tsx         # React root
 │   ├── package.json
 │   ├── tailwind.config.js   # Custom F1 dark-mode theme
-│   └── vite.config.ts       # Reverse proxy configuration
+│   └── vite.config.ts       # Reverse proxy and vitest configuration
 │
+├── docs/
+│   ├── ml-model.md          # Race model methodology, evaluation and limitations
+│   └── screenshots/         # README images
+│
+├── .run/                    # PID file of the running session (git-ignored)
 ├── run_dev.sh               # One-click dual-server launcher
+├── stop.sh                  # Stops only the processes recorded by run_dev.sh
 └── README.md
 ```
 
@@ -163,7 +225,7 @@ f1sion/
 - [x] Phase 1: Environment setup & OpenF1 caching client
 - [x] Phase 2: FastAPI endpoints with Pydantic contract validation
 - [x] Phase 3: Interactive SVG circuit geometry rendering with real-time car animation
-- [x] Phase 4: Machine Learning race prediction engine (XGBoost + Monte-Carlo simulation, `/predictions/race`)
+- [x] Phase 4: Race prediction engine (deterministic baseline, optional locally trained XGBoost blend, Monte-Carlo simulation, `/predictions/race`; see [docs/ml-model.md](docs/ml-model.md))
 - [ ] Phase 5: Telemetry comparison curves (Throttle, Brake, Speed delta)
 - [ ] Phase 6: Tire degradation & pit window strategy simulator
 - [ ] Phase 7: Live WebSocket telemetry streaming

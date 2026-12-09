@@ -3,7 +3,7 @@
  * Provides typed asynchronous methods to interact with the FastAPI backend.
  */
 
-import { Driver, DriverLap, DriverTrajectory, RacePrediction, Session, TrackLayout } from '../types/f1';
+import { Driver, DriverLap, DriverTrajectory, Health, RacePrediction, Session, TrackLayout } from '../types/f1';
 
 const API_BASE = '/api';
 
@@ -96,11 +96,41 @@ export async function fetchRacePrediction(sessionKey: number): Promise<RacePredi
   return res.json();
 }
 
+/** Backend health, including whether the UI shutdown action is enabled. */
+export async function fetchHealth(): Promise<Health> {
+  const res = await fetch(`${API_BASE}/health`);
+  if (!res.ok) {
+    throw new Error(`Health check failed: ${res.statusText}`);
+  }
+  return res.json();
+}
+
+/**
+ * Stops the local dev session. Rejects on non-2xx (e.g. 403 when disabled);
+ * on a network error, /health is polled (~3s); unreachable confirms the stop.
+ */
 export async function shutdownServer(): Promise<void> {
-  await fetch(`${API_BASE}/shutdown`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-  }).catch(() => {
-    // Network error is expected when server process terminates immediately
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/shutdown`, {
+      method: 'POST',
+      headers: { 'X-F1SION-Action': 'shutdown' },
+    });
+  } catch {
+    // Connection dropped: confirm the backend is really gone before claiming success.
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      try {
+        await fetch(`${API_BASE}/health`, { cache: 'no-store' });
+      } catch {
+        return; // health unreachable -> shutdown confirmed
+      }
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    throw new Error('Could not confirm shutdown');
+  }
+  if (!res.ok) {
+    const detail = await res.json().catch(() => null);
+    throw new Error(detail?.detail || `Shutdown failed: ${res.statusText}`);
+  }
 }

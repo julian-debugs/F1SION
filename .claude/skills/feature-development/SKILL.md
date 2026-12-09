@@ -32,7 +32,7 @@ Give each agent a self-contained prompt with the goal, acceptance criteria, exac
 - Run the real checks yourself or via `qa-testing`:
   - `cd frontend && npm run build`
   - `cd backend && .venv/bin/python -c "import app.main"`
-- `qa-testing` validates the acceptance criteria, edge cases and numerical sanity. No test framework exists, so report exactly what was verified and what was not.
+- `qa-testing` validates the acceptance criteria, edge cases and numerical sanity. Existing suites: `cd backend && .venv/bin/python -m pytest -q` and `cd frontend && npm test`. New behaviour should get tests; report exactly what was verified and what was not.
 - Fix loop: send defects back to the owning agent, not to a different one.
 
 ## 6. Review

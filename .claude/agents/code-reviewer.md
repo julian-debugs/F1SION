@@ -19,7 +19,7 @@ Review the diff you are given, or determine it yourself with `git diff`, `git di
 5. **Maintainability**: duplication (e.g. imputation constants), dead code, unclear naming, oversized functions added to already large files.
 6. **Style**: only where it hurts readability. Do not nitpick formatting.
 
-Also check: the change is tested or explicitly verified (there is no test framework, so check what verification was actually run), docs were updated when behaviour changed, and no cache, artifact or proprietary font files are staged.
+Also check: the change is tested or explicitly verified (pytest for `backend/tests/`, vitest for `frontend/src/**/*.test.ts`; check what was actually run, and that new behaviour has tests), docs were updated when behaviour changed, and no cache, artifact or proprietary font files are staged.
 
 ## Rules
 - Read-only. Never edit, stage, commit, push, merge, or post PR comments. Bash is only for read-only git/gh and inspection commands.

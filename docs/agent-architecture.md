@@ -22,7 +22,7 @@ How Claude Code works on F1SION: a main session that orchestrates, ten specialis
 | `machine-learning` | opus | `ml/features.py`, XGBoost section of `ml/predictor.py`, `scripts/train_model.py`, `ml/artifacts/` | features, training, validation, leakage audits |
 | `prediction-strategy` | opus | baseline / Monte-Carlo / `predict_race` section of `ml/predictor.py`, future strategy modules | methodology, simulation, back-testing, uncertainty |
 | `f1-domain-expert` | sonnet | — (read-only) | F1 rules, timing, tyres and strategy realism review |
-| `qa-testing` | sonnet | test code (once a framework is approved) | verification after implementation |
+| `qa-testing` | sonnet | test code (pytest, vitest) | verification after implementation |
 | `code-reviewer` | sonnet | — (read-only) | review of diffs and PRs |
 | `documentation` | haiku | `README.md`, `docs/**` | doc updates after behaviour changes |
 
@@ -108,16 +108,10 @@ The agent definitions here can be used as teammate types if you enable the featu
 - **Discovery:** agents and skills load at session start. Restart Claude Code after adding or editing them. Run `/agents` to list subagents and type `/` to see the skills.
 - **Explicit invocation:** "Use the f1-domain-expert agent to review …", or `@agent-<name>`. Skills: `/race-analysis Qatar 2026 quali Norris vs Piastri sector 2`.
 - **Automatic delegation:** describe the goal in natural language. The orchestrator chooses agents from their `description` fields.
-- **Version control:** `.gitignore` currently ignores all of `.claude/`. The agents and skills work locally but are not tracked. To version them, replace the `.claude/` line with:
-  ```gitignore
-  .claude/*
-  !.claude/agents/
-  !.claude/skills/
-  ```
-  This keeps `.claude/launch.json`, `settings.local.json` and `agent-memory/` ignored.
+- **Version control:** `.gitignore` ignores `.claude/*` and re-includes `.claude/agents/` and `.claude/skills/`, so agents and skills are tracked. `.claude/launch.json`, `settings.local.json` and `agent-memory/` stay ignored.
 
 ## 9. Known limitations
 
-- There is no automated test suite. QA verification relies on `npm run build`, backend import/compile checks and ad-hoc scripts until pytest/vitest are approved.
+- Test coverage is partial. pytest (backend) and vitest (frontend) exist, see the Checks section of `CLAUDE.md`. QA verification also relies on `npm run build` and backend import/compile checks.
 - Bash and path restrictions inside agents are enforced by instructions only (see §3).
-- Agent prompts contain dated facts about the code. Update them when the architecture changes (e.g. once a trained artifact ships or a test framework is added).
+- Agent prompts contain dated facts about the code. Update them when the architecture changes (e.g. once a trained artifact ships).
