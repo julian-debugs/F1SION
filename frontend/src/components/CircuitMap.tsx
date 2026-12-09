@@ -798,9 +798,9 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
   return (
     <Panel className="relative flex flex-col h-full w-full overflow-hidden">
       {/* Circuit Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.07] px-6 py-3.5 bg-white/[0.02]">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-white/[0.07] px-4 py-2 bg-white/[0.02]">
         <div className="flex items-center gap-3">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.07] bg-white/[0.04] text-zinc-300">
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.07] bg-white/[0.04] text-zinc-300">
             <Compass size={ICON.md} />
           </div>
           <div>
@@ -826,18 +826,18 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
         </div>
 
         {/* Live Sector Split Badges */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {/* Sector 1 split */}
-          <div className={`flex flex-col px-3 py-1 rounded-lg border transition-[background-color,border-color,opacity] ${
+          <div className={`flex items-baseline gap-1.5 px-2 py-0.5 rounded-md border transition-[background-color,border-color,opacity] ${
             currentSector === 1
               ? 'bg-white/[0.08] border-white/[0.2]'
               : safeProgress > s1Fraction
               ? 'bg-white/[0.04] border-white/[0.07]'
               : 'bg-black/30 border-white/[0.07] opacity-50'
           }`}>
-            <span className="text-caption font-semibold text-zinc-400">SECTOR 1</span>
+            <span className="text-caption font-semibold text-zinc-400">S1</span>
             <span
-              className="text-body font-mono tabular-nums font-semibold"
+              className="text-title font-mono tabular-nums font-semibold"
               style={{ color: safeProgress > s1Fraction ? timingColor(timing[0]) : '#ffffff' }}
             >
               {safeProgress > s1Fraction ? formatTimeMMSS(s1Time) : currentSector === 1 ? formatTimeMMSS(currentLapTime) : '--.---'}
@@ -845,16 +845,16 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
           </div>
 
           {/* Sector 2 split */}
-          <div className={`flex flex-col px-3 py-1 rounded-lg border transition-[background-color,border-color,opacity] ${
+          <div className={`flex items-baseline gap-1.5 px-2 py-0.5 rounded-md border transition-[background-color,border-color,opacity] ${
             currentSector === 2
               ? 'bg-white/[0.08] border-white/[0.2]'
               : safeProgress > s2Fraction
               ? 'bg-white/[0.04] border-white/[0.07]'
               : 'bg-black/30 border-white/[0.07] opacity-50'
           }`}>
-            <span className="text-caption font-semibold text-zinc-400">SECTOR 2</span>
+            <span className="text-caption font-semibold text-zinc-400">S2</span>
             <span
-              className="text-body font-mono tabular-nums font-semibold"
+              className="text-title font-mono tabular-nums font-semibold"
               style={{ color: safeProgress > s2Fraction ? timingColor(timing[1]) : '#ffffff' }}
             >
               {safeProgress > s2Fraction ? formatTimeMMSS(s2Time) : currentSector === 2 ? formatTimeMMSS(currentLapTime - s1Time) : '--.---'}
@@ -862,16 +862,16 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
           </div>
 
           {/* Sector 3 split */}
-          <div className={`flex flex-col px-3 py-1 rounded-lg border transition-[background-color,border-color,opacity] ${
+          <div className={`flex items-baseline gap-1.5 px-2 py-0.5 rounded-md border transition-[background-color,border-color,opacity] ${
             currentSector === 3
               ? 'bg-white/[0.08] border-white/[0.2]'
               : safeProgress >= 0.99
               ? 'bg-white/[0.04] border-white/[0.07]'
               : 'bg-black/30 border-white/[0.07] opacity-50'
           }`}>
-            <span className="text-caption font-semibold text-zinc-400">SECTOR 3</span>
+            <span className="text-caption font-semibold text-zinc-400">S3</span>
             <span
-              className="text-body font-mono tabular-nums font-semibold"
+              className="text-title font-mono tabular-nums font-semibold"
               style={{ color: safeProgress >= 0.99 ? timingColor(timing[2]) : '#ffffff' }}
             >
               {safeProgress >= 0.99 ? formatTimeMMSS(s3Time) : currentSector === 3 ? formatTimeMMSS(currentLapTime - s1Time - s2Time) : '--.---'}
@@ -883,7 +883,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
       {/* Main SVG Track Canvas */}
       <div
         ref={measureStage}
-        className="circuit-stage relative flex-1 flex items-center justify-center p-2 overflow-hidden"
+        className="circuit-stage relative flex-1 min-h-0 flex items-center justify-center p-1 overflow-hidden"
       >
         <div className="circuit-grid pointer-events-none absolute inset-0" />
         <svg
@@ -1133,7 +1133,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
       </div>
 
       {/* Scrubbable Interactive Timeline & Playback Controller */}
-      <div className="border-t border-white/[0.07] bg-black/30 p-4 space-y-3">
+      <div className="border-t border-white/[0.07] bg-black/30 px-4 py-2.5 space-y-2">
         {/* Sector Labels */}
         <div className="flex justify-between gap-2 text-caption text-zinc-400">
           <span className={`min-w-0 truncate font-semibold ${currentSector === 1 ? 'text-white' : 'text-zinc-400'}`}>

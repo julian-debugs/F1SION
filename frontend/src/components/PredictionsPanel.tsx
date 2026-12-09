@@ -375,7 +375,11 @@ const PodiumStep: React.FC<{
         background: `linear-gradient(180deg, ${color}${isSelected ? '3d' : '26'} 0%, ${
           color
         }10 45%, rgba(0,0,0,0.45) 100%)`,
-        boxShadow: isSelected ? `0 0 0 2px ${color}` : undefined,
+        boxShadow: isSelected
+          ? `0 0 0 2px ${color}, 0 0 26px ${color}59`
+          : featured
+          ? `0 0 34px ${color}38`
+          : undefined,
       }}
     >
       {/* Selection tag — obvious but small */}
@@ -939,9 +943,10 @@ const PredictedRow: React.FC<{
     >
       {/* Livery accent */}
       <div
-        className="absolute left-0 top-2 bottom-2 w-1.5 rounded-full transition-opacity"
+        className="absolute left-0 top-2 bottom-2 w-1.5 rounded-full transition-[opacity,box-shadow]"
         style={{
           backgroundColor: driver.team_colour,
+          boxShadow: isSelected ? `0 0 14px ${driver.team_colour}` : 'none',
           opacity: isSelected ? 1 : 0.5,
         }}
       />

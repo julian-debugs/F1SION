@@ -1,7 +1,7 @@
 import React, { memo } from 'react';
 import { Radio } from 'lucide-react';
 import { Session } from '../types/f1';
-import { ICON, T_TITLE } from './detailStyles';
+import { ICON } from './detailStyles';
 
 interface SessionPickerProps {
   sessions: Session[];
@@ -16,11 +16,8 @@ export const SessionPicker: React.FC<SessionPickerProps> = memo(function Session
   onSelectSession,
 }) {
   return (
-    <div className="flex items-center justify-between gap-3">
-      <span className={T_TITLE}>
-        Qualifying session
-      </span>
-      <div className="glass-control relative flex items-center px-3 py-1.5 rounded-xl min-w-0">
+    <div className="flex items-center gap-2 min-w-0 shrink-0 md:ml-auto">
+      <div className="glass-control relative flex items-center px-2.5 py-1 rounded-lg min-w-0">
         <Radio size={ICON.sm} className="text-zinc-400 mr-2 shrink-0" aria-hidden="true" />
         <select
           aria-label="Qualifying session"

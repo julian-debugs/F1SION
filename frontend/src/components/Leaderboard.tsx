@@ -76,11 +76,12 @@ export const Leaderboard: React.FC<LeaderboardProps> = memo(function Leaderboard
             >
               {/* Team-colour accent bar */}
               <div
-                className={`absolute left-0 top-1.5 bottom-1.5 w-1 rounded-full transition-opacity ${
+                className={`absolute left-0 top-1.5 bottom-1.5 w-1 rounded-full transition-[opacity,box-shadow] ${
                   isSelected ? 'opacity-100' : 'opacity-40 group-hover:opacity-75'
                 }`}
                 style={{
                   backgroundColor: driver.team_colour,
+                  boxShadow: isSelected ? `0 0 12px ${driver.team_colour}` : 'none',
                 }}
               />
 

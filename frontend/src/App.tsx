@@ -18,10 +18,10 @@ import { buildStandings, formatGap, formatTimeMMSS } from './utils/driver';
 import { Driver, DriverLap, DriverTrajectory, Session, TrackLayout } from './types/f1';
 import { ChevronRight, Power, CheckCircle, AlertTriangle } from 'lucide-react';
 import { Panel } from './components/ui/Panel';
-import { DISPLAY, ERROR_BOX, HEADING, ICON, LIVERY_DEFAULT, T_BODY, T_CAPTION, T_TITLE } from './components/detailStyles';
+import { ERROR_BOX, HEADING, ICON, LIVERY_DEFAULT, T_BODY, T_CAPTION } from './components/detailStyles';
 
-/** Metric card contents: label, number and what it refers to.
- *  Typography matched to the Predictions tab (bigger, high-contrast). */
+/** Compact strip cell: caption label above a heading-size value (no note line;
+ *  the note is folded into the title tooltip and a short inline suffix). */
 function Stat({
   label,
   value,
@@ -35,11 +35,13 @@ function Stat({
   mono?: boolean;
 }) {
   return (
-    <Panel className="flex flex-col p-4">
-      <span className={`${T_TITLE} block`}>{label}</span>
-      <span className={`${DISPLAY} text-2xl mt-1 ${mono ? 'font-mono tabular-nums' : ''}`}>{value}</span>
-      {note && <span className={`${T_CAPTION} mt-1.5`}>{note}</span>}
-    </Panel>
+    <div className="flex min-w-0 flex-col justify-center px-3 py-1 md:border-l md:border-white/[0.07] first:border-l-0">
+      <span className={`${T_CAPTION} block truncate`}>{label}</span>
+      <span className="flex items-baseline gap-2 min-w-0">
+        <span className={`${HEADING} text-[18px] leading-6 truncate ${mono ? 'font-mono tabular-nums' : ''}`}>{value}</span>
+        {note && <span className={`${T_CAPTION} truncate`}>{note}</span>}
+      </span>
+    </div>
   );
 }
 
@@ -358,18 +360,13 @@ export const App: React.FC = () => {
       )}
 
       {/* Main Viewport: tab-switched between Qualifying Analysis & Predictions */}
-      <main className="flex-1 flex flex-col p-4 md:p-6 overflow-hidden gap-4">
+      <main className="flex-1 flex flex-col p-4 md:p-6 overflow-hidden gap-3">
         {activeTab === 'predictions' ? (
           <PredictionsPanel onActiveColorChange={handlePredictionColorChange} />
         ) : (
         <>
-        <SessionPicker
-          sessions={sessions}
-          selectedSession={selectedSession}
-          onSelectSession={setSelectedSession}
-        />
-        {/* Quick Metrics Ribbon */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        {/* Compact metrics strip with the session picker at its right end */}
+        <Panel className="flex flex-wrap items-center gap-x-1 gap-y-1 px-2 py-1 md:flex-nowrap">
           <Stat
             label="CIRCUIT"
             value={selectedSession ? selectedSession.circuit_short_name : '—'}
@@ -401,10 +398,15 @@ export const App: React.FC = () => {
                 : undefined
             }
           />
-        </div>
+          <SessionPicker
+            sessions={sessions}
+            selectedSession={selectedSession}
+            onSelectSession={setSelectedSession}
+          />
+        </Panel>
 
         {/* Primary Workspace: ~65/35 split — wider circuit, leaner leaderboard */}
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-0">
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-0">
           {/* Left 8 cols: Circuit Map & Telemetry Canvas */}
           <div className="lg:col-span-8 h-full flex flex-col min-h-0">
             <CircuitMap
