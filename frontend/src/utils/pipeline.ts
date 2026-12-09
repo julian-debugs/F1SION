@@ -89,6 +89,48 @@ export function lapStats(drivers: DriverPrediction[]): LapStats[] {
   });
 }
 
+export interface ImputationRow {
+  feature: string;
+  label: string;
+  /** Drivers whose used-by-model input was imputed */
+  imputed: number;
+  /** Drivers carrying a used-by-model input for this feature */
+  total: number;
+}
+
+export interface ImputationSummary {
+  /** At least one driver carried an ml_inputs block */
+  available: boolean;
+  rows: ImputationRow[];
+  imputed: number;
+  total: number;
+}
+
+/** Race-level imputation counts. Rows the shipped model ignores are not counted. */
+export function imputationSummary(drivers: DriverPrediction[]): ImputationSummary {
+  const byFeature = new Map<string, ImputationRow>();
+  let available = false;
+  let imputed = 0;
+  let total = 0;
+  for (const d of drivers) {
+    const inputs = d.explanation?.ml_inputs;
+    if (!inputs) continue;
+    available = true;
+    for (const m of inputs) {
+      if (!m.used_by_model) continue;
+      const row = byFeature.get(m.feature) ?? { feature: m.feature, label: m.label, imputed: 0, total: 0 };
+      row.total += 1;
+      total += 1;
+      if (m.imputed) {
+        row.imputed += 1;
+        imputed += 1;
+      }
+      byFeature.set(m.feature, row);
+    }
+  }
+  return { available, rows: [...byFeature.values()], imputed, total };
+}
+
 /** Status of each pipeline step, derived only from the response. */
 export function pipelineSteps(
   drivers: DriverPrediction[],
@@ -116,11 +158,12 @@ export function pipelineSteps(
   const featStatus: StepStatus = !anyValue ? 'unavailable' : allFull ? 'ok' : 'partial';
 
   const mlUsed = engine?.ml_used === true;
+  const anyImputed = imputationSummary(drivers).imputed > 0;
   return [
     { id: 'raw', status: rawStatus },
     { id: 'features', status: featStatus },
     { id: 'baseline', status: engine ? 'ok' : 'unavailable' },
-    { id: 'learned', status: !engine ? 'unavailable' : mlUsed ? 'ok' : 'unavailable' },
+    { id: 'learned', status: !engine ? 'unavailable' : mlUsed ? (anyImputed ? 'partial' : 'ok') : 'unavailable' },
     { id: 'blend', status: mlUsed && engine?.blend ? 'ok' : 'unavailable' },
     { id: 'montecarlo', status: engine ? 'ok' : 'unavailable' },
     { id: 'output', status: hasDrivers ? 'ok' : 'unavailable' },

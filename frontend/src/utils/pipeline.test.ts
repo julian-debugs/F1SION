@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { DriverPrediction, EngineTrace, PredictionContext } from '../types/f1';
-import { featureCoverage, lapStats, pipelineSteps, weatherAvailable } from './pipeline';
+import type { DriverPrediction, EngineTrace, MlInput, PredictionContext } from '../types/f1';
+import { featureCoverage, imputationSummary, lapStats, pipelineSteps, weatherAvailable } from './pipeline';
 
 const drv = (over: Partial<DriverPrediction> = {}): DriverPrediction => ({
   driver_number: 1,
@@ -131,5 +131,64 @@ describe('pipelineSteps', () => {
     expect(status(ok, 'features')).toBe('ok');
     const prov = pipelineSteps([full], { ...base, grid_provisional: true });
     expect(status(prov, 'raw')).toBe('partial');
+  });
+});
+
+const mlIn = (over: Partial<MlInput> = {}): MlInput => ({
+  feature: 'quali_delta',
+  label: 'Qualifying delta',
+  source: 'qualifying',
+  value: 0.1,
+  model_input: 0.1,
+  imputed: false,
+  used_by_model: true,
+  ...over,
+});
+
+const withInputs = (inputs: MlInput[] | null | undefined): DriverPrediction =>
+  drv({
+    // Minimal explanation stub: only ml_inputs is read by the derivation under test
+    explanation: { ml_inputs: inputs } as unknown as DriverPrediction['explanation'],
+  });
+
+describe('imputationSummary', () => {
+  it('is unavailable without ml_inputs', () => {
+    const s = imputationSummary([drv(), withInputs(null)]);
+    expect(s).toMatchObject({ available: false, imputed: 0, total: 0, rows: [] });
+  });
+  it('counts zero imputed', () => {
+    const s = imputationSummary([withInputs([mlIn()]), withInputs([mlIn()])]);
+    expect(s).toMatchObject({ available: true, imputed: 0, total: 2 });
+    expect(s.rows[0]).toMatchObject({ feature: 'quali_delta', imputed: 0, total: 2 });
+  });
+  it('counts imputed per feature and overall', () => {
+    const s = imputationSummary([
+      withInputs([mlIn(), mlIn({ feature: 'form', label: 'Form', value: null, imputed: true, fill: 'training_median' })]),
+      withInputs([mlIn({ imputed: true, value: null, fill: 'fallback_constant' }), mlIn({ feature: 'form', label: 'Form' })]),
+    ]);
+    expect(s.imputed).toBe(2);
+    expect(s.total).toBe(4);
+    expect(s.rows.find((r) => r.feature === 'form')).toMatchObject({ imputed: 1, total: 2 });
+  });
+  it('ignores features the model does not use', () => {
+    const s = imputationSummary([withInputs([mlIn({ feature: 'x', imputed: true, used_by_model: false }), mlIn()])]);
+    expect(s).toMatchObject({ imputed: 0, total: 1 });
+    expect(s.rows.map((r) => r.feature)).toEqual(['quali_delta']);
+  });
+});
+
+describe('pipelineSteps learned status with imputation', () => {
+  const e = { ...engine, ml_used: true, blend: { ml: 0.7, baseline: 0.3 } };
+  it('is partial when a used input was imputed', () => {
+    const steps = pipelineSteps([withInputs([mlIn({ imputed: true, value: null, fill: 'training_median' })])], ctx({ engine: e }));
+    expect(status(steps, 'learned')).toBe('partial');
+  });
+  it('stays ok when only an unused input was imputed', () => {
+    const steps = pipelineSteps([withInputs([mlIn({ imputed: true, used_by_model: false })])], ctx({ engine: e }));
+    expect(status(steps, 'learned')).toBe('ok');
+  });
+  it('stays unavailable when the model was not used', () => {
+    const steps = pipelineSteps([withInputs([mlIn({ imputed: true })])], ctx({ engine }));
+    expect(status(steps, 'learned')).toBe('unavailable');
   });
 });

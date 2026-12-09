@@ -39,7 +39,7 @@ Source: `backend/app/ml/features.py` (`build_weekend_features`). Model inputs ar
 | `grid_position` | Grid slot from the single grid source chosen for the race (section 2.1). | Known before lights-out. Official `starting_grid` is published after qualifying, with penalties applied. |
 | `quali_delta` | Driver's fastest Qualifying lap minus the fastest Qualifying lap of the weekend, in seconds (3 dp). | Qualifying precedes the race. |
 | `practice_delta` | For each of FP1-FP3, the driver's best lap minus that session's best lap. The minimum over the practice sessions is kept. | Practice precedes the race. |
-| `long_run_delta` | Per practice session: laps from lap 3 onward, excluding laps slower than 1.10 x the driver's best lap in that session. Requires at least 3 laps. Median lap time, minus the fastest session median. The minimum over sessions is kept. | Practice precedes the race. |
+| `long_run_delta` | Best long-run delta across the practice sessions FP1–FP3 (FP1 only on sprint weekends), not FP2 alone. Per session: laps from lap 3 onward, excluding laps slower than 1.10 x the driver's best lap in that session. Requires at least 3 laps. Median lap time, minus the fastest session median. The minimum over sessions is kept. | Practice precedes the race. |
 | `track_races` | Number of prior Grand Prix races at the same circuit (`circuit_short_name`) with a classified result, in the 3 previous seasons (from 2023 onward). | Only earlier seasons are read. |
 | `track_avg_finish` | Mean classified finishing position at that circuit over the same races. | As above. |
 | `track_best` | Best classified finishing position at that circuit over the same races. | As above. |
@@ -66,6 +66,7 @@ Coverage across the 92 usable races: `starting_grid` for 90 races, `qualifying_r
 
 - Only the weekend's practice sessions and Grand Prix Qualifying are read for weather. The Sunday Race session's weather is never read, because it is future information at prediction time. Sprint and Sprint Qualifying weather is also excluded, so a wet Sprint does not switch the Grand Prix into wet mode. On sprint weekends the weather rests on FP1 and Qualifying.
 - `rain` means "wet conditions were observed this weekend before the race". It is not a forecast of race-day rain.
+- Weather is race-level only. `rain`, `air_temp` and `track_temp` are weekend-level values. No per-driver weather exists in the features or in `explanation.ml_inputs`.
 - Each session is summarised by the mean of its samples; `rain` is true when at least half the samples of a session have `rainfall` set. The weekend flag is true if any of those sessions is wet.
 - Coverage: pre-race wet flags are set in 4, 5, 0 and 1 races for 2023-2026 (10 of 92 races).
 
@@ -99,7 +100,8 @@ Coverage per season (`coverage.*`): rows with a target excluding DNS were 436, 4
 
 ## 4. Imputation
 
-- Imputation happens only in the model input row (`_ml_row`), which training and inference share. The feature bundle keeps `None`, and `data_quality` shows what is missing.
+- Imputation happens only in the model input row (`_ml_row`, built from `_ml_input`), which training and inference share. The feature bundle and the displayed feature values keep `None`, and `data_quality` shows what is missing.
+- The per-driver lineage (`explanation.ml_inputs`, section 5.4) comes from the same `_ml_input` code path, so it reports exactly the value fed to the model and whether it was imputed.
 - **Training:** medians are computed over the **training rows of each fold** only (`training_medians`), for every non-rain feature. A feature never observed in the training rows falls back to the constant in `FEATURE_MEDIANS`.
 - **Inference:** the bundle's stored `feature_medians` are used. `FEATURE_MEDIANS` applies only to a bundle without medians, and `DEFAULT_FILL = 11.0` is the last resort.
 - The **baseline does not impute**. A missing baseline feature is left out and its weight redistributed across the remaining features in that race (`baseline_scores`).
@@ -144,6 +146,30 @@ Source: `backend/app/ml/predictor.py` (`predict_race`).
 - `context.engine.model_source`: `"xgboost + baseline blend"` or `"deterministic baseline"`.
 - `context.engine.blend`: `{ml: 0.7, baseline: 0.3}` when the blend is used, otherwise `null`.
 - `context.engine.weights` and `sigma`: **always the baseline weights and sigma**, even when the blend is used. They do not describe the XGBoost component.
+- `explanation.ml_inputs`: per driver, one entry per `ML_FEATURES` name, in that order. Present only when the learned model was used (`engine.ml_used = true`); otherwise `null`. Each entry has:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `feature` | string | Feature name (`ML_FEATURES`). |
+| `label` | string | Display label (`ML_FEATURE_LABELS`). |
+| `source` | string | How the value is derived (`ML_FEATURE_SOURCES`). |
+| `value` | number \| null | Raw feature value as displayed. `null` when missing. For `rain` it is the 0/1 weekend flag. |
+| `model_input` | number | Value actually fed to the model. Never null. Equals `value` unless imputed. |
+| `imputed` | boolean | `true` when `model_input` replaced a missing value. `rain` is never imputed. |
+| `fill` | `"training_median"` \| `"fallback_constant"` \| null | Source of the fill: the bundle's training-fold medians, or the fixed constant in `FEATURE_MEDIANS` (or `DEFAULT_FILL`). `null` when the raw value was used. |
+| `used_by_model` | boolean | Whether the loaded artifact's `feature_names` include the feature. The shipped model excludes `rain`, so it is `false` there. |
+
+  Imputation happens only in `model_input`. `value` stays `null` when the feature is missing, so the display never shows a filled number. The `ml_inputs` view is a lineage of the model row, not a second model.
+
+### 5.5 Transparency view (frontend)
+
+Source: `frontend/src/utils/pipeline.ts` (`pipelineSteps`, `imputationSummary`), `frontend/src/components/PredictionPipeline.tsx`, `frontend/src/components/ModelInputs.tsx`. The Predictions tab shows a collapsible "How this prediction came about" view with seven steps, each labelled DATA, MODEL PREDICTION or SIMULATION:
+
+1. Raw data (DATA), 2. Features (DATA), 3. Baseline (MODEL PREDICTION), 4. Learned model (MODEL PREDICTION), 5. Blend (MODEL PREDICTION), 6. Monte-Carlo (SIMULATION), 7. Output (MODEL PREDICTION).
+
+- Each step has a status: `ok`, `partial` or `unavailable`. It is derived only from the API response. Learned model and blend are `unavailable` when `ml_used` is false. Learned model is `partial` when any `ml_inputs` entry is imputed.
+- The view also summarises imputation counts. A per-driver "What the learned model saw" section lists the `ml_inputs` entries for that driver.
+- The view does not add data. A missing value stays missing and is shown as such.
 
 ## 6. Evaluation protocol
 
@@ -310,7 +336,7 @@ These are the main limits on what the evidence supports. Read them before relyin
 7. **2023 has no track history.** The 2023 fold has no earlier seasons, so `track_avg_finish` and `track_best` are missing for every 2023 driver row, and the 2023 fold depends on the other features. `track_races` is 0 for all rows.
 8. **The 2026 regulation reset is not validated.** Only the 2026 held-out fold tests the model on the new rules, and there the blend lost on Spearman while winning on rank-MAE. That fold is trained on 2023-2025 only, so the model has seen no post-reset results. Track history carries pre-2026 results into 2026 predictions. Form is computed within the season. The evaluation does not isolate the effect of the rule change.
 9. **Track history and form use classified finishers only.** A driver who did not finish or was not classified contributes no position, so DNFs reduce history to finishers. DNFs are only reflected in `dnf_rate`, which affects the simulation and not the ML features.
-10. **Practice deltas use the minimum over sessions.** `practice_delta` and `long_run_delta` take the best value across the practice sessions. On sprint weekends only FP1 exists. The baseline labels say "Long-run pace (FP2)" and "Practice pace (FP1-FP3)", but the code takes the minimum over all practice sessions. The label for long-run pace is inaccurate.
+10. **Practice deltas use the minimum over sessions.** `practice_delta` and `long_run_delta` take the best value across FP1–FP3, not FP2 alone. On sprint weekends only FP1 exists. The baseline label is "Long-run pace (practice)", which matches this behaviour (it was previously "Long-run pace (FP2)").
 11. **Deleted laps and track-limit laps are not filtered.** The code uses any lap with a `lap_duration`. No deletion or track-limit flag is read.
 12. **Red flags are not handled.** Laps and results from red-flagged sessions are used as recorded, which can mix pace from different conditions.
 13. **No team or constructor feature.** Team changes are not modelled. Track history and form follow the driver identity across teams, so a driver who changed team carries earlier results into the new car.
@@ -321,3 +347,5 @@ These are the main limits on what the evidence supports. Read them before relyin
 18. **The evaluation mostly uses the official grid.** 90 of 92 races were scored with `starting_grid`, which includes penalties and may not be known when a prediction is wanted. `features.py` notes that the qualifying classification is typical before the grid is published. With the qualifying grid the blend's rank-MAE is about 0.007 worse (section 7.8).
 19. **Identity assumption.** The driver join assumes `name_acronym` is 1:1 with `full_name` across OpenF1 2023-2026. This is stated in the code docstring and is not checked by a test in this repository.
 20. **The final selection is a near-tie and depends on run details.** The final `no_rain` depth-3 model is chosen by differences of about 0.002 or less in the inner rank-MAE (section 7.9). XGBoost with `subsample = 0.9` (`training.py`) depends on the order of training rows, and a single changed dataset row moved the selected depth from 4 to 3 in an earlier run, while the cross-validated verdict stayed `ship`. Treat metric differences below about 0.002 between candidate configurations as run-to-run noise, not as evidence for one configuration over another.
+21. **The transparency view shows race-level weather only.** The "How this prediction came about" view and the "What the learned model saw" section (Predictions tab) show one weather value per weekend. There is no per-driver weather, so a driver-level weather effect cannot be inspected.
+22. **Raw-data status is "partial" when any driver has 0 laps.** The UI marks the raw-data step partial if any driver has zero lap counts or a missing `data_quality` block, and also when weather, the grid source or practice sessions are missing. Zero laps is a data gap, not a result, and the step's status does not say which driver is affected.

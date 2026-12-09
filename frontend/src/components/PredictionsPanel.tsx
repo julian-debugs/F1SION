@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom';
 import { RacePrediction, DriverPrediction, Session, EngineTrace } from '../types/f1';
 import { fetchRacePrediction, fetchSessions } from '../services/api';
 import { PredictionPipeline } from './PredictionPipeline';
+import { ModelInputs } from './ModelInputs';
 import { cleanHeadshotUrl, formatDriverName, formatGap } from '../utils/driver';
 import {
   TrendingUp,
@@ -97,7 +98,7 @@ const HINTS: Record<string, Hint> = {
     body: 'Best clean lap across all three free practice sessions, measured against the fastest of those sessions. Captures pace set outside qualifying pressure — including set-up work by the engineers.',
   },
   longRunDelta: {
-    title: 'Long-run pace (FP2)',
+    title: 'Long-run pace (practice)',
     body: 'Median lap time of race-simulation running in practice: only laps from lap 3 onward, outliers beyond 110% of the driver’s own best lap removed. The closest available proxy for true race pace — tyre wear included.',
   },
   trackHistory: {
@@ -114,7 +115,7 @@ const HINTS: Record<string, Hint> = {
   },
   weather: {
     title: 'Weekend conditions',
-    body: 'Aggregated from OpenF1 weather telemetry across FP1–FP3, qualifying and the race. A rain flag modifies the model: weights shift towards recent form and every simulation gets noisier (σ 1.4 → 2.2).',
+    body: 'Aggregated from OpenF1 weather telemetry from the practice sessions and Grand Prix qualifying only (the race itself is never used, it would be future information). A rain flag modifies the model: weights shift towards recent form and every simulation gets noisier (σ 1.4 → 2.2).',
   },
   engine: {
     title: 'Prediction engine',
@@ -935,6 +936,8 @@ const DriverDetail: React.FC<{
               )}
             </div>
           </div>
+
+          <ModelInputs inputs={driver.explanation?.ml_inputs} />
 
           {/* Engine Room: collapsible configuration trace */}
           <EngineRoom engine={engine} />

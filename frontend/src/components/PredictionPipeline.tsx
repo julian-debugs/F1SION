@@ -10,6 +10,7 @@ import {
 import type { DriverPrediction, PredictionContext } from '../types/f1';
 import {
   featureCoverage,
+  imputationSummary,
   lapStats,
   pipelineSteps,
   weatherAvailable,
@@ -46,6 +47,40 @@ const WEIGHT_LABELS: Record<string, string> = {
   track_avg_finish: 'Track history',
   form_avg_finish: 'Recent form',
 };
+
+function Imputation({ drivers }: { drivers: DriverPrediction[] }) {
+  const imp = useMemo(() => imputationSummary(drivers), [drivers]);
+  if (!imp.available) {
+    return (
+      <p className="text-xs text-zinc-400">
+        No learned-model inputs in this response, so no imputation applies.
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-1.5">
+      <p className="text-xs text-zinc-300 font-mono tabular-nums">
+        {imp.imputed} of {imp.total} model inputs imputed
+      </p>
+      <ul className="space-y-1" aria-label="Imputed model inputs per feature">
+        {imp.rows.map((r) => (
+          <li key={r.feature} className="flex items-baseline justify-between gap-3 text-xs">
+            <span className="font-medium text-zinc-400 min-w-0 truncate">{r.label}</span>
+            <span className="shrink-0 font-mono tabular-nums text-zinc-200">
+              {r.imputed}/{r.total} drivers
+              {r.imputed > 0 && (
+                <span className="ml-1 px-1 rounded border border-amber-500/30 text-[10px] text-amber-300">IMPUTED</span>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="text-[11px] text-zinc-500">
+        Imputed values go to the learned model only. Rows the shipped model ignores are not counted.
+      </p>
+    </div>
+  );
+}
 
 const num = (v: number | null): string => (v == null ? '—' : String(v));
 const pctStr = (v: number) => `${(v * 100).toFixed(0)}%`;
@@ -258,6 +293,7 @@ export const PredictionPipeline = memo(function PredictionPipeline({
                     ? `XGBoost artifact used (${engine.model_source}).`
                     : 'Not used. The deterministic baseline served this response.'}
               </p>
+              {engine?.ml_used && <Imputation drivers={drivers} />}
             </Step>
             <Step index={5} title="Blend" category="MODEL PREDICTION" status={st('blend')}>
               <p className="text-xs text-zinc-300 font-mono tabular-nums">

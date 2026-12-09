@@ -136,6 +136,20 @@ export interface SimDistribution {
   };
 }
 
+/** One learned-model input for a driver (feature lineage). */
+export interface MlInput {
+  feature: string;
+  label: string;
+  source: string;
+  /** Raw value; null when missing */
+  value?: number | null;
+  /** Value actually fed to the model */
+  model_input: number;
+  imputed: boolean;
+  fill?: 'training_median' | 'fallback_constant' | null;
+  used_by_model: boolean;
+}
+
 /** Per-driver transparency block: how the expected position was made. */
 export interface DriverExplanation {
   /** 'baseline' = deterministic only, 'blend' = XGBoost 70/30 mixed in */
@@ -149,6 +163,8 @@ export interface DriverExplanation {
   score_composition: ScoreComponent[];
   dnf: DnfDetail;
   sim: SimDistribution;
+  /** Learned-model input lineage; null/absent when the learned model was not used */
+  ml_inputs?: MlInput[] | null;
 }
 
 /** Lap counts backing each pace feature — data lineage per driver. */
