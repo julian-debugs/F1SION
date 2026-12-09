@@ -13,6 +13,8 @@ import { RacePrediction, DriverPrediction, Session, EngineTrace } from '../types
 import { fetchRacePrediction, fetchSessions } from '../services/api';
 import { PredictionPipeline } from './PredictionPipeline';
 import { ModelInputs } from './ModelInputs';
+import { CollapsibleSection } from './CollapsibleSection';
+import { BLOCK, BLOCK_PAD, T_BODY, T_CAPTION, T_LABEL, T_TITLE, T_VALUE } from './detailStyles';
 import { cleanHeadshotUrl, formatDriverName, formatGap } from '../utils/driver';
 import {
   TrendingUp,
@@ -29,7 +31,6 @@ import {
   MousePointerClick,
   Scale,
   BarChart3,
-  ChevronDown,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -290,13 +291,13 @@ function ProbBar({
       {/* Value sits directly after the label — never drifts to the far
           right where it could visually merge with the next row's label */}
       <span
-        className={`shrink-0 font-mono font-medium text-white ${large ? 'w-16 text-lg' : 'w-10 text-[10px]'}`}
+        className={`shrink-0 font-mono tabular-nums font-medium text-white ${large ? 'w-14 text-[13px]' : 'w-10 text-[10px]'}`}
       >
         {pct(value, large ? 1 : undefined)}
       </span>
       <div
         className={`flex-1 rounded-full bg-white/[0.06] overflow-hidden ${
-          large ? 'h-3' : 'h-1.5'
+          large ? 'h-2.5' : 'h-1.5'
         }`}
       >
         <div
@@ -489,12 +490,12 @@ function FeatureRow({
 }) {
   return (
     <GlassInfo hintKey={hintKey} extra={extra} block>
-      <div className="flex w-full cursor-help items-center gap-4 rounded-xl border border-white/[0.07] bg-white/[0.03] px-4 py-3.5 transition-colors hover:border-white/[0.18] hover:bg-white/[0.06]">
-        <Icon size={20} className="shrink-0 text-zinc-400" />
-        <span className="w-36 shrink-0 text-[13px] font-medium text-zinc-200 uppercase tracking-wide">
+      <div className={`flex w-full cursor-help items-center gap-3 ${BLOCK} px-3 py-2.5 transition-colors hover:border-white/[0.18] hover:bg-white/[0.06]`}>
+        <Icon size={16} className="shrink-0 text-zinc-400" aria-hidden />
+        <span className={`w-28 shrink-0 ${T_LABEL}`}>
           {label}
         </span>
-        <span className="ml-auto font-mono text-lg font-medium text-white">{value}</span>
+        <span className={`ml-auto text-right ${T_VALUE}`}>{value}</span>
       </div>
     </GlassInfo>
   );
@@ -514,8 +515,8 @@ function SectionHeader({
   children: React.ReactNode;
 }) {
   return (
-    <div className="text-xs font-semibold text-zinc-400 uppercase tracking-wide flex items-center gap-1.5">
-      <Icon size={13} />
+    <div className={`${T_TITLE} flex items-center gap-1.5`}>
+      <Icon size={13} aria-hidden />
       <GlassInfo hintKey={hintKey}>
         <span className="cursor-help underline decoration-dotted decoration-white/30 underline-offset-2">
           {children}
@@ -542,14 +543,14 @@ function ScoreComposition({ driver, color }: { driver: DriverPrediction; color: 
         {exp.score_composition.map((c) => (
           <div
             key={c.feature}
-            className={`flex items-center gap-3 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2.5 ${
+            className={`flex items-center gap-3 ${BLOCK} px-3 py-2 ${
               c.available ? '' : 'opacity-50'
             }`}
           >
-            <span className="w-40 shrink-0 text-[13px] font-medium text-zinc-200 truncate">
+            <span className={`w-36 shrink-0 truncate ${T_LABEL}`}>
               {c.label}
             </span>
-            <span className="shrink-0 text-xs font-mono text-zinc-500">
+            <span className={`shrink-0 font-mono ${T_CAPTION}`}>
               ×{c.weight.toFixed(2)}
             </span>
             {c.available ? (
@@ -570,7 +571,7 @@ function ScoreComposition({ driver, color }: { driver: DriverPrediction; color: 
                   />
                 </div>
                 <span
-                  className={`shrink-0 w-14 text-right text-sm font-mono font-medium ${
+                  className={`shrink-0 w-14 text-right font-mono tabular-nums text-[13px] font-medium ${
                     (c.contribution ?? 0) >= 0.02
                       ? 'text-emerald-300'
                       : (c.contribution ?? 0) <= -0.02
@@ -585,17 +586,17 @@ function ScoreComposition({ driver, color }: { driver: DriverPrediction; color: 
             ) : (
               <>
                 <div className="flex-1 flex items-center">
-                  <span className="text-xs font-medium text-zinc-500">
+                  <span className={T_CAPTION}>
                     no data · weight redistributed
                   </span>
                 </div>
-                <span className="shrink-0 w-14 text-right text-sm font-mono text-zinc-600">—</span>
+                <span className="shrink-0 w-14 text-right font-mono text-[13px] text-zinc-500">—</span>
               </>
             )}
           </div>
         ))}
       </div>
-      <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2.5 text-[13px] font-medium text-zinc-300 leading-relaxed">
+      <div className={`${BLOCK} px-3 py-2 ${T_BODY}`}>
         Pace index{' '}
         <span className="font-mono font-bold text-white">{exp.score?.toFixed(3)}</span> → baseline
         expects{' '}
@@ -634,7 +635,7 @@ function FinishDistribution({ driver, color }: { driver: DriverPrediction; color
       <SectionHeader icon={BarChart3} hintKey="finishDistribution">
         Simulated finish distribution (4,000 races)
       </SectionHeader>
-      <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+      <div className={`${BLOCK} ${BLOCK_PAD}`}>
         {/* One bar per classified position P1..PN (N = field size); height = share of sims */}
         <div className="flex items-end gap-[3px] h-20">
           {sim.histogram.map((p, i) => (
@@ -655,12 +656,12 @@ function FinishDistribution({ driver, color }: { driver: DriverPrediction; color
         </div>
         <div className="mt-1.5 flex gap-[3px]">
           {sim.histogram.map((_, i) => (
-            <div key={i} className="flex-1 min-w-0 whitespace-nowrap text-center text-[10px] font-mono font-medium text-zinc-500">
+            <div key={i} className="flex-1 min-w-0 whitespace-nowrap text-center font-mono tabular-nums text-[11px] text-zinc-500">
               {ticks.has(i) ? `P${i + 1}` : ''}
             </div>
           ))}
         </div>
-        <div className="mt-2 pt-2 border-t border-white/[0.08] text-[13px] font-medium text-zinc-300 leading-relaxed">
+        <div className={`mt-2 pt-2 border-t border-white/[0.07] ${T_BODY}`}>
           {q.p25 != null && q.p75 != null && (
             <span>
               50% of sims: <span className="font-mono font-bold text-white">P{q.p25.toFixed(0)}–P{q.p75.toFixed(0)}</span>
@@ -691,7 +692,6 @@ const WEIGHT_LABELS: Record<string, string> = {
 };
 
 function EngineRoom({ engine }: { engine?: EngineTrace | null }) {
-  const [open, setOpen] = useState(false);
   if (!engine) return null;
   const maxWeight = Math.max(...Object.values(engine.weights), 0.001);
 
@@ -711,52 +711,40 @@ function EngineRoom({ engine }: { engine?: EngineTrace | null }) {
   ];
 
   return (
-    <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] overflow-hidden">
-      <GlassInfo hintKey="engineRoom" block>
-        <button
-          onClick={() => setOpen(!open)}
-          className="w-full flex items-center gap-2 px-3 py-3 text-xs font-semibold text-zinc-300 uppercase tracking-wide transition-colors hover:bg-white/[0.04]"
-        >
-          <Cpu size={14} className="text-zinc-500" />
-          Engine room — exact configuration
-          <ChevronDown
-            size={14}
-            className={`ml-auto transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
-          />
-        </button>
-      </GlassInfo>
-      {open && (
-        <div className="px-3 pb-3 space-y-2">
-          {rows.map(([key, value]) => (
-            <div key={key} className="flex items-baseline justify-between gap-3">
-              <span className="shrink-0 text-xs font-medium text-zinc-400">{key}</span>
-              <span className="text-right text-xs font-medium text-zinc-200">{value}</span>
-            </div>
-          ))}
-          <div className="pt-1 space-y-1.5">
-            <div className="text-xs font-semibold text-zinc-400 uppercase tracking-wide">
-              Active feature weights ({engine.mode})
-            </div>
-            {Object.entries(engine.weights).map(([feature, weight]) => (
-              <div key={feature} className="flex items-center gap-2">
-                <span className="w-32 shrink-0 text-xs font-medium text-zinc-400 truncate">
-                  {WEIGHT_LABELS[feature] ?? feature}
-                </span>
-                <div className="flex-1 h-2 rounded-full bg-white/[0.05] overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-red-500/70"
-                    style={{ width: `${(weight / maxWeight) * 100}%` }}
-                  />
-                </div>
-                <span className="shrink-0 w-10 text-right text-xs font-mono font-medium text-zinc-200">
-                  {weight.toFixed(2)}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
+    <CollapsibleSection
+      icon={Cpu}
+      title="Engine room — exact configuration"
+      summary={engine.ml_used ? 'learned model + baseline' : 'baseline only'}
+      wrapHeader={(header) => (
+        <GlassInfo hintKey="engineRoom" block>
+          {header}
+        </GlassInfo>
       )}
-    </div>
+    >
+      {rows.map(([key, value]) => (
+        <div key={key} className="flex items-baseline justify-between gap-3">
+          <span className={`shrink-0 ${T_BODY} text-zinc-400`}>{key}</span>
+          <span className={`text-right ${T_LABEL}`}>{value}</span>
+        </div>
+      ))}
+      <div className="pt-2 space-y-2">
+        <div className={T_TITLE}>Active feature weights ({engine.mode})</div>
+        {Object.entries(engine.weights).map(([feature, weight]) => (
+          <div key={feature} className="flex items-center gap-3">
+            <span className={`w-32 shrink-0 truncate ${T_BODY} text-zinc-400`}>
+              {WEIGHT_LABELS[feature] ?? feature}
+            </span>
+            <div className="flex-1 h-2.5 rounded-full bg-white/[0.06] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-zinc-400/70"
+                style={{ width: `${(weight / maxWeight) * 100}%` }}
+              />
+            </div>
+            <span className={`shrink-0 w-10 text-right ${T_VALUE}`}>{weight.toFixed(2)}</span>
+          </div>
+        ))}
+      </div>
+    </CollapsibleSection>
   );
 }
 
@@ -809,7 +797,7 @@ const DriverDetail: React.FC<{
         </div>
 
         {/* Body */}
-        <div ref={bodyRef} className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-5">
+        <div ref={bodyRef} className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-4">
           {/* Hero numbers: the driver's PREDICTED RANK (matches the leaderboard)
               + the raw continuous model score as context */}
           <div className="flex items-end justify-between gap-3">
@@ -835,7 +823,7 @@ const DriverDetail: React.FC<{
           </div>
 
           {/* Probabilities */}
-          <div className="space-y-3 rounded-xl border border-white/[0.07] bg-white/[0.02] p-4">
+          <div className={`space-y-3 ${BLOCK} ${BLOCK_PAD}`}>
             <ProbBar label="WIN" value={driver.p_win} color={color} hintKey="winChance" large />
             <ProbBar label="PODIUM" value={driver.p_podium} color="#f59e0b" hintKey="podiumChance" large />
             <ProbBar label="POINTS" value={driver.p_points} color="#10b981" hintKey="pointsChance" large />
@@ -843,8 +831,8 @@ const DriverDetail: React.FC<{
 
           {/* Feature breakdown — one roomy tile per feature, top to bottom */}
           <div className="space-y-2">
-            <div className="text-xs font-semibold text-zinc-400 uppercase tracking-wide flex items-center gap-1.5">
-              <MousePointerClick size={13} />
+            <div className={`${T_TITLE} flex items-center gap-1.5`}>
+              <MousePointerClick size={13} aria-hidden />
               Feature breakdown — hover for details
             </div>
             <FeatureRow icon={Flag} label="Grid" hintKey="grid"
@@ -911,16 +899,16 @@ const DriverDetail: React.FC<{
           <FinishDistribution driver={driver} color={color} />
 
           {/* Model explanation pills */}
-          <div className="space-y-2.5 pt-1">
-            <div className="text-xs font-semibold text-zinc-400 uppercase tracking-wide">
+          <div className="space-y-2">
+            <div className={T_TITLE}>
               What moves this prediction
             </div>
-            <div className="flex flex-wrap gap-3">
+            <div className="flex flex-wrap gap-2">
               {driver.top_factors.length ? (
                 driver.top_factors.map((factor) => (
                   <span
                     key={factor}
-                    className={`px-3 py-1.5 rounded-lg text-[13px] font-medium border ${
+                    className={`px-2.5 py-1 rounded-lg text-[13px] font-medium border ${
                       factor.startsWith('+')
                         ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
                         : factor.startsWith('-') || factor.startsWith('−')
@@ -932,7 +920,7 @@ const DriverDetail: React.FC<{
                   </span>
                 ))
               ) : (
-                <span className="text-[11px] font-mono text-zinc-500">—</span>
+                <span className={`font-mono ${T_CAPTION}`}>—</span>
               )}
             </div>
           </div>
