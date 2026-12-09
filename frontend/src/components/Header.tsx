@@ -1,11 +1,7 @@
 import React, { memo } from 'react';
-import { Session } from '../types/f1';
 import { Radio, Calendar, Watch, Activity, Power, Zap, Lock } from 'lucide-react';
 
 interface HeaderProps {
-  sessions: Session[];
-  selectedSession: Session | null;
-  onSelectSession: (session: Session) => void;
   year: number;
   activeTab: string;
   onSelectTab: (tab: string) => void;
@@ -16,9 +12,6 @@ interface HeaderProps {
 
 // Memoised: only re-renders when session/tab selection actually changes
 export const Header: React.FC<HeaderProps> = memo(function Header({
-  sessions,
-  selectedSession,
-  onSelectSession,
   year,
   activeTab,
   onSelectTab,
@@ -33,9 +26,9 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
 
   return (
     <header className="border-b border-white/[0.08] bg-black/70 backdrop-blur-2xl sticky top-0 z-50 px-6 py-3">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 md:grid md:grid-cols-[1fr_auto_1fr]">
         {/* Brand: F1SION */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 md:justify-self-start">
           <div className="h-9 w-9 rounded-xl bg-gradient-to-tr from-red-600 to-red-500 flex items-center justify-center shadow-[0_0_20px_rgba(225,6,0,0.5)] border border-red-400/40">
             <Zap className="text-white" size={19} />
           </div>
@@ -82,40 +75,12 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
           })}
         </nav>
 
-        {/* Grand Prix & Season Selectors */}
-        <div className="flex items-center gap-2.5">
+        {/* Season badge & STOP — the tab bar stays centred regardless of what sits here */}
+        <div className="flex items-center gap-2.5 md:justify-self-end">
           <div className="hidden sm:flex items-center gap-1.5 bg-white/[0.04] px-3 py-1.5 rounded-xl border border-white/[0.06] text-xs font-mono text-zinc-300">
             <Calendar size={13} className="text-zinc-400" />
             <span>SEASON {year}</span>
           </div>
-
-          {/* Qualifying-session picker: only meaningful in the Qualifying tab.
-              The Predictions tab has its own Grand Prix picker. */}
-          {activeTab !== 'predictions' && (
-          <div className="relative flex items-center bg-white/[0.04] px-3 py-1.5 rounded-xl border border-white/[0.08] hover:border-white/[0.15] transition-colors">
-            <Radio size={13} className="text-red-500 mr-2 shrink-0" />
-            <select
-              aria-label="Qualifying session"
-              className="bg-transparent text-xs font-bold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400 rounded cursor-pointer pr-3 font-sans"
-              value={selectedSession?.session_key || ''}
-              onChange={(e) => {
-                const targetKey = Number(e.target.value);
-                const found = sessions.find((s) => s.session_key === targetKey);
-                if (found) onSelectSession(found);
-              }}
-            >
-              {sessions.map((s) => (
-                <option
-                  key={s.session_key}
-                  value={s.session_key}
-                  className="bg-zinc-950 text-white font-sans py-1"
-                >
-                  {s.country_name} ({s.circuit_short_name}) - {s.session_name}
-                </option>
-              ))}
-            </select>
-          </div>
-          )}
 
           {/* Clean Shutdown / Power Button: only when started via ./run_dev.sh */}
           {shutdownEnabled && (
