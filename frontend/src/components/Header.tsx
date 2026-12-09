@@ -89,10 +89,14 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
             <span>SEASON {year}</span>
           </div>
 
+          {/* Qualifying-session picker: only meaningful in the Qualifying tab.
+              The Predictions tab has its own Grand Prix picker. */}
+          {activeTab !== 'predictions' && (
           <div className="relative flex items-center bg-white/[0.04] px-3 py-1.5 rounded-xl border border-white/[0.08] hover:border-white/[0.15] transition-colors">
             <Radio size={13} className="text-red-500 mr-2 shrink-0" />
             <select
-              className="bg-transparent text-xs font-bold text-white focus:outline-none cursor-pointer pr-3 font-sans"
+              aria-label="Qualifying session"
+              className="bg-transparent text-xs font-bold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400 rounded cursor-pointer pr-3 font-sans"
               value={selectedSession?.session_key || ''}
               onChange={(e) => {
                 const targetKey = Number(e.target.value);
@@ -111,6 +115,7 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
               ))}
             </select>
           </div>
+          )}
 
           {/* Clean Shutdown / Power Button: only when started via ./run_dev.sh */}
           {shutdownEnabled && (

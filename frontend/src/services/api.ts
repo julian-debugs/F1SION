@@ -90,8 +90,10 @@ export async function fetchFastestLapPerDriver(
 export async function fetchRacePrediction(sessionKey: number): Promise<RacePrediction> {
   const res = await fetch(`${API_BASE}/predictions/race?session_key=${sessionKey}`);
   if (!res.ok) {
-    const detail = await res.json().catch(() => null);
-    throw new Error(detail?.detail || `Prediction failed: ${res.statusText}`);
+    const body = await res.json().catch(() => null);
+    // Backend sends a human-readable string `detail`; validation errors send arrays
+    const detail = typeof body?.detail === 'string' ? body.detail : null;
+    throw new Error(detail || `Prediction failed: ${res.status} ${res.statusText}`);
   }
   return res.json();
 }
