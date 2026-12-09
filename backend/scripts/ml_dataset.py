@@ -83,7 +83,10 @@ class ThrottledOpenF1Client(OpenF1Client):
         key = json.dumps([endpoint, sorted(params.items())], default=str)
         if key in self._memo:
             return self._memo[key]
-        if self._get_cache_path(endpoint, params).exists():
+        # A real cache hit only if the file exists AND is trustworthy (not
+        # written before its session ended, calendar TTL not expired); stale
+        # files take the throttled network path below like any miss.
+        if self.cache_is_valid(endpoint, params):
             data = await super().get(endpoint, params)
             self._memo[key] = data
             return data

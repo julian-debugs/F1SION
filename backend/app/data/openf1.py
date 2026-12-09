@@ -5,16 +5,29 @@ car telemetry, and track coordinates from api.openf1.org, persisting
 responses locally as JSON to prevent redundant network round-trips.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 import asyncio
 import json
+import os
 import httpx
 
 BASE_URL = "https://api.openf1.org/v1"
 CACHE_DIR = Path(__file__).resolve().parent.parent.parent / "cache" / "openf1"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+# --- Cache validity policy -------------------------------------------------
+# The on-disk format is a plain JSON list; validity is decided from the file
+# mtime (= the moment the response was stored) against the session calendar.
+#
+# A response for a session-scoped endpoint (anything keyed by ``session_key``)
+# is only final once the session is over. Data fetched earlier is provisional
+# (e.g. the pre-session entry list from ``drivers``) and must never be frozen.
+SESSION_END_BUFFER = timedelta(minutes=30)  # final classification lags the flag
+MISSING_END_ASSUMED = timedelta(hours=6)  # no date_end: assume start + 6h
+UNKNOWN_SESSION_MIN_AGE = timedelta(days=7)  # session not in any known calendar
+SESSIONS_TTL = timedelta(hours=6)  # calendar of the current/future seasons
 
 
 class OpenF1Client:
@@ -35,6 +48,9 @@ class OpenF1Client:
             cache_enabled: If True, responses are cached to disk in JSON format.
         """
         self.cache_enabled = cache_enabled
+        # session_key -> (date_start, date_end), built lazily from sessions lists
+        self._session_index: dict[int, tuple[Optional[datetime], Optional[datetime]]] = {}
+        self._index_signature: Optional[tuple[Any, ...]] = None
         # Reused connection pool: avoids a fresh TLS handshake per request
         self._http: Optional[httpx.AsyncClient] = None
 
@@ -63,6 +79,127 @@ class OpenF1Client:
         )
         return CACHE_DIR / f"{safe_name}.json"
 
+    # ------------------------------------------------------------------
+    # Cache validity
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _now() -> datetime:
+        """Current UTC time (single seam so tests can control the clock)."""
+        return datetime.now(timezone.utc)
+
+    @staticmethod
+    def _parse_dt(value: Any) -> Optional[datetime]:
+        if not isinstance(value, str) or not value:
+            return None
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+    def _index_sessions(self, sessions: list[dict[str, Any]]) -> None:
+        for s in sessions:
+            key = s.get("session_key")
+            if isinstance(key, int):
+                self._session_index[key] = (
+                    self._parse_dt(s.get("date_start")),
+                    self._parse_dt(s.get("date_end")),
+                )
+
+    def _session_window(
+        self, session_key: int
+    ) -> Optional[tuple[Optional[datetime], Optional[datetime]]]:
+        """(date_start, date_end) of a session from cached sessions lists.
+
+        Built from ``sessions_*.json`` files (no network). Rescanned only when
+        the set/mtimes of those files changed, so lookups are O(1).
+        """
+        files = sorted(CACHE_DIR.glob("sessions_*.json"))
+        signature = tuple((f.name, f.stat().st_mtime_ns) for f in files)
+        if signature != self._index_signature:
+            self._index_signature = signature
+            for f in files:
+                try:
+                    with open(f, "r", encoding="utf-8") as fh:
+                        data = json.load(fh)
+                except Exception:
+                    continue
+                if isinstance(data, list):
+                    self._index_sessions([x for x in data if isinstance(x, dict)])
+        return self._session_index.get(session_key)
+
+    @staticmethod
+    def _session_key_of(params: dict[str, Any]) -> Optional[int]:
+        try:
+            return int(params["session_key"])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def _final_after(self, endpoint: str, params: dict[str, Any]) -> Optional[datetime]:
+        """Instant from which a session-scoped response is final.
+
+        Returns None for requests that are not session-scoped, and for sessions
+        that are unknown to every cached calendar (handled by the caller).
+        """
+        key = self._session_key_of(params)
+        if key is None:
+            return None
+        window = self._session_window(key)
+        if window is None:
+            return None
+        start, end = window
+        if end is None and start is not None:
+            end = start + MISSING_END_ASSUMED
+        if end is None:
+            return None
+        return end + SESSION_END_BUFFER
+
+    def cache_is_valid(self, endpoint: str, params: Optional[dict[str, Any]] = None) -> bool:
+        """True if a cache file exists AND may be trusted (not provisional/expired).
+
+        Public so wrappers (e.g. a throttling client) can tell a real cache hit
+        from a request that will go to the network.
+        """
+        params = params or {}
+        path = self._get_cache_path(endpoint, params)
+        if not self.cache_enabled:
+            return False
+        try:
+            written = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+        except OSError:
+            return False
+        now = self._now()
+
+        if endpoint == "sessions":
+            year = params.get("year")
+            try:
+                year_i = int(year)
+            except (TypeError, ValueError):
+                year_i = None
+            # A past season's calendar is final only if stored after that year ended.
+            if year_i is not None and written >= datetime(year_i + 1, 1, 1, tzinfo=timezone.utc):
+                return True
+            return now - written < SESSIONS_TTL
+
+        if self._session_key_of(params) is None:
+            return True  # not session-scoped: permanent
+
+        final_after = self._final_after(endpoint, params)
+        if final_after is None:
+            # Unknown session: cannot prove the file post-dates the session.
+            return now - written >= UNKNOWN_SESSION_MIN_AGE
+        return written >= final_after
+
+    def _may_persist(self, endpoint: str, params: dict[str, Any], requested_at: datetime) -> bool:
+        """Whether a response requested at ``requested_at`` is final enough to store."""
+        if endpoint == "sessions" or self._session_key_of(params) is None:
+            return True
+        final_after = self._final_after(endpoint, params)
+        if final_after is None:
+            return True  # unknown session: stored, but distrusted for 7 days
+        return requested_at >= final_after
+
     async def get(
         self, endpoint: str, params: Optional[dict[str, Any]] = None
     ) -> list[dict[str, Any]]:
@@ -81,8 +218,8 @@ class OpenF1Client:
         params = params or {}
         cache_file = self._get_cache_path(endpoint, params)
 
-        # Check local cache first
-        if self.cache_enabled and cache_file.exists():
+        # Check local cache first (only if it is not provisional/expired)
+        if self.cache_enabled and self.cache_is_valid(endpoint, params):
             try:
                 with open(cache_file, "r", encoding="utf-8") as f:
                     return json.load(f)
@@ -104,6 +241,7 @@ class OpenF1Client:
         # (drivers, results, laps, location); their rate limiter answers with
         # 429 — retry transient responses with backoff instead of bubbling a
         # 500 to the frontend. Retry-After is honoured when present.
+        requested_at = self._now()
         http = self._get_http()
         attempt = 0
         while True:
@@ -126,10 +264,17 @@ class OpenF1Client:
                 await asyncio.sleep(delay)
         data: list[dict[str, Any]] = resp.json()
 
-        # Cache response locally
-        if self.cache_enabled and data:
-            with open(cache_file, "w", encoding="utf-8") as f:
+        if endpoint == "sessions" and isinstance(data, list):
+            self._index_sessions([x for x in data if isinstance(x, dict)])
+
+        # Cache response locally. A response requested before the session was
+        # final is returned but not stored (it would be frozen as provisional).
+        # Atomic replace: readers never see a partial file; mtime = store time.
+        if self.cache_enabled and data and self._may_persist(endpoint, params, requested_at):
+            tmp = cache_file.with_name(cache_file.name + f".{os.getpid()}.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f)
+            os.replace(tmp, cache_file)
 
         return data
 
