@@ -11,6 +11,7 @@ import React, {
 import { createPortal } from 'react-dom';
 import { RacePrediction, DriverPrediction, Session, EngineTrace } from '../types/f1';
 import { fetchRacePrediction, fetchSessions } from '../services/api';
+import { PredictionPipeline } from './PredictionPipeline';
 import { cleanHeadshotUrl, formatDriverName, formatGap } from '../utils/driver';
 import {
   TrendingUp,
@@ -1325,6 +1326,10 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
             />
           ))}
         </div>
+      )}
+
+      {prediction && (
+        <PredictionPipeline context={prediction.context} drivers={prediction.predictions} />
       )}
 
       {/* Workspace */}
