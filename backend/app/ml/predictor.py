@@ -93,7 +93,7 @@ def baseline_scores(
     labels = {
         "quali_delta": "Qualifying pace",
         "practice_delta": "Practice pace (FP1–FP3)",
-        "long_run_delta": "Long-run pace (FP2)",
+        "long_run_delta": "Long-run pace (practice)",
         "track_avg_finish": "Track history",
         "form_avg_finish": "Recent form",
     }
@@ -195,6 +195,33 @@ FEATURE_MEDIANS: dict[str, float] = {
 }
 DEFAULT_FILL = 11.0  # last-resort fill for a feature without any median
 
+# Human labels and static data lineage of every model feature, surfaced per
+# driver as ``explanation.ml_inputs`` (what the XGBoost model actually saw).
+# Labels reuse the baseline wording where a baseline feature exists; the
+# sources describe how ``features.build_weekend_features`` derives each value.
+ML_FEATURE_LABELS: dict[str, str] = {
+    "grid_position": "Grid position",
+    "quali_delta": "Qualifying pace",
+    "practice_delta": "Practice pace (FP1–FP3)",
+    "long_run_delta": "Long-run pace (practice)",
+    "track_races": "Races at this circuit",
+    "track_avg_finish": "Track history",
+    "track_best": "Best finish at this circuit",
+    "form_avg_finish": "Recent form",
+    "rain": "Pre-race wet flag",
+}
+ML_FEATURE_SOURCES: dict[str, str] = {
+    "grid_position": "Official starting grid, else qualifying result/lap order (see grid_source)",
+    "quali_delta": "Grand Prix Qualifying best laps (gap to the fastest driver)",
+    "practice_delta": "Practice sessions FP1–FP3 best laps (FP1 only on sprint weekends)",
+    "long_run_delta": "Practice long-run pace (median of clean laps from lap 3, best session across FP1–FP3)",
+    "track_races": "Previous seasons' Grand Prix races at this circuit (up to 3 seasons, from 2023)",
+    "track_avg_finish": "Previous seasons' Grand Prix races at this circuit (up to 3 seasons, from 2023)",
+    "track_best": "Previous seasons' Grand Prix races at this circuit (up to 3 seasons, from 2023)",
+    "form_avg_finish": "Last 3 Grand Prix finishes this season before this race (Sprints excluded)",
+    "rain": "Practice and GP Qualifying weather only (never the race)",
+}
+
 
 _MODEL_CACHE: dict[str, Any] = {"key": None, "bundle": None}
 
@@ -278,6 +305,32 @@ def impute_value(name: str, medians: Optional[dict[str, float]] = None) -> float
     return float(FEATURE_MEDIANS.get(name, DEFAULT_FILL))
 
 
+def _ml_input(
+    name: str,
+    d: dict[str, Any],
+    rain: bool,
+    medians: Optional[dict[str, float]] = None,
+) -> tuple[float, bool, Optional[str]]:
+    """One model input with its imputation lineage.
+
+    Single code path behind both ``_ml_row`` (training + inference) and the
+    per-driver ``ml_inputs`` explanation, so the two cannot drift.
+
+    Returns:
+        (model_input, imputed, fill) where ``fill`` is ``"training_median"``
+        (bundle medians), ``"fallback_constant"`` (``FEATURE_MEDIANS`` /
+        ``DEFAULT_FILL``) or ``None`` when the raw value was used. ``rain``
+        comes from the weekend flag and is never imputed.
+    """
+    if name == "rain":
+        return (1.0 if rain else 0.0), False, None
+    value = d.get(name)
+    if value is not None:
+        return float(value), False, None
+    fill = "training_median" if medians and medians.get(name) is not None else "fallback_constant"
+    return impute_value(name, medians), True, fill
+
+
 def _ml_row(
     d: dict[str, Any],
     rain: bool,
@@ -288,14 +341,44 @@ def _ml_row(
     Shared by training and inference so both impute identically. ``rain``
     is the weekend's pre-race wet flag (see ``features.build_weekend_features``).
     """
-    row: list[float] = []
+    return [_ml_input(name, d, rain, medians)[0] for name in ML_FEATURES]
+
+
+def ml_input_lineage(
+    d: dict[str, Any],
+    rain: bool,
+    medians: Optional[dict[str, float]],
+    feature_names: Any,
+) -> list[dict[str, Any]]:
+    """Per-feature view of exactly what the model saw for one driver.
+
+    One entry per ``ML_FEATURES`` name (in that order): raw ``value``
+    (``None`` when missing; the 0/1 flag for ``rain``), the ``model_input``
+    actually fed to the model, whether and how it was imputed, and whether
+    the shipped model uses the feature at all (``feature_names``).
+    """
+    used = set(feature_names or [])
+    entries: list[dict[str, Any]] = []
     for name in ML_FEATURES:
+        model_input, imputed, fill = _ml_input(name, d, rain, medians)
         if name == "rain":
-            row.append(1.0 if rain else 0.0)
-            continue
-        value = d.get(name)
-        row.append(float(value) if value is not None else impute_value(name, medians))
-    return row
+            value: Optional[float] = model_input
+        else:
+            raw = d.get(name)
+            value = float(raw) if raw is not None else None
+        entries.append(
+            {
+                "feature": name,
+                "label": ML_FEATURE_LABELS.get(name, name),
+                "source": ML_FEATURE_SOURCES.get(name, ""),
+                "value": value,
+                "model_input": model_input,
+                "imputed": imputed,
+                "fill": fill,
+                "used_by_model": name in used,
+            }
+        )
+    return entries
 
 
 def ml_scores(
@@ -446,12 +529,20 @@ async def predict_race(features: dict[str, Any]) -> dict[str, Any]:
     }
     expected_positions = dict(raw_baseline_positions)
     ml_positions: dict[int, float] = {}
+    ml_inputs: dict[int, list[dict[str, Any]]] = {}
 
     if bundle:
         ml, usable = ml_scores(bundle, drivers, rain)
         if usable:
             ml_used = True
             ml_positions = {n: float(ml[n]) for n in expected_positions}
+            # Transparency: exactly what the model saw (same imputation path).
+            ml_inputs = {
+                d["driver_number"]: ml_input_lineage(
+                    d, rain, bundle.get("feature_medians"), bundle.get("feature_names")
+                )
+                for d in drivers
+            }
             # Blend the learned estimate with the baseline (70/30) for
             # robustness on brand-new weekends with sparse features.
             for n in expected_positions:
@@ -509,6 +600,7 @@ async def predict_race(features: dict[str, Any]) -> dict[str, Any]:
                     "score": base_scores.get(n),
                     "raw_baseline_position": raw_baseline_positions.get(n),
                     "ml_position": ml_positions.get(n) if ml_used else None,
+                    "ml_inputs": ml_inputs.get(n) if ml_used else None,
                     "score_composition": composition.get(n, []),
                     "dnf": dnf_detail.get(n, {}),
                     "sim": {

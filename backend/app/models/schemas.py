@@ -4,7 +4,7 @@ Defines request/response contracts for F1 sessions, track layouts,
 drivers, lap telemetry, and machine learning predictions.
 """
 
-from typing import Optional
+from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -189,6 +189,23 @@ class PredictionContext(BaseModel):
             "chaos range, Monte-Carlo run count and seed."
         ),
     )
+
+
+class MlInput(BaseModel):
+    """One learned-model input for a driver (lineage of the ML feature vector).
+
+    Carried in ``predictions[i].explanation.ml_inputs`` (a list of these, or
+    ``None`` when the learned model was not used). ``predictions`` stays an
+    untyped ``list[dict]`` so the block is passed through unchanged.
+    """
+    feature: str
+    label: str
+    source: str
+    value: Optional[float] = Field(None, description="Raw value; None when missing")
+    model_input: float = Field(..., description="Value actually fed to the model")
+    imputed: bool
+    fill: Optional[Literal["training_median", "fallback_constant"]] = None
+    used_by_model: bool
 
 
 class RacePredictionResponse(BaseModel):
