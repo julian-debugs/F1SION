@@ -64,7 +64,7 @@ interface Hint {
 const HINTS: Record<string, Hint> = {
   predictedPosition: {
     title: 'Expected finish',
-    body: 'The big P number is this driver’s rank among all 20 model predictions. Behind it sits a continuous pace score that blends qualifying pace (40%), practice pace (20%), long-run pace (15%), track history (15%) and recent form (10%) — a raw score of 7.8 means “expected around P7–P8”. The score is shown underneath the rank. In a wet race the weights shift towards recent form, because driver skill beats car performance in the rain.',
+    body: 'The big P number is this driver’s rank among all of the model’s predictions for the field. Behind it sits a continuous pace score that blends qualifying pace (40%), practice pace (20%), long-run pace (15%), track history (15%) and recent form (10%) — a raw score of 7.8 means “expected around P7–P8”. The score is shown underneath the rank. In a wet race the weights shift towards recent form, because driver skill beats car performance in the rain.',
   },
   winChance: {
     title: 'Win probability',
@@ -608,6 +608,11 @@ function FinishDistribution({ driver, color }: { driver: DriverPrediction; color
   if (!sim || !sim.histogram?.length) return null;
   const maxP = Math.max(...sim.histogram, 0.02);
   const q = sim.percentiles;
+  // Axis ticks adapt to the field size N: P1, every 5th, and P(N) when not crowded
+  const n = sim.histogram.length;
+  const ticks = new Set<number>([0]);
+  for (let pos = 5; pos <= n; pos += 5) ticks.add(pos - 1);
+  if (n - 1 - Math.max(...ticks) >= 3) ticks.add(n - 1);
 
   return (
     <div className="space-y-2">
@@ -615,7 +620,7 @@ function FinishDistribution({ driver, color }: { driver: DriverPrediction; color
         Simulated finish distribution (4,000 races)
       </SectionHeader>
       <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
-        {/* One bar per classified position P1..P20; height = share of sims */}
+        {/* One bar per classified position P1..PN (N = field size); height = share of sims */}
         <div className="flex items-end gap-[3px] h-20">
           {sim.histogram.map((p, i) => (
             <div key={i} className="flex-1 h-full flex flex-col justify-end">
@@ -635,8 +640,8 @@ function FinishDistribution({ driver, color }: { driver: DriverPrediction; color
         </div>
         <div className="mt-1.5 flex gap-[3px]">
           {sim.histogram.map((_, i) => (
-            <div key={i} className="flex-1 text-center text-[10px] font-mono font-medium text-zinc-500">
-              {[0, 4, 9, 14, 19].includes(i) ? `P${i + 1}` : ''}
+            <div key={i} className="flex-1 min-w-0 whitespace-nowrap text-center text-[10px] font-mono font-medium text-zinc-500">
+              {ticks.has(i) ? `P${i + 1}` : ''}
             </div>
           ))}
         </div>
@@ -670,7 +675,7 @@ const WEIGHT_LABELS: Record<string, string> = {
   form_avg_finish: 'Recent form',
 };
 
-function EngineRoom({ engine }: { engine?: EngineTrace }) {
+function EngineRoom({ engine }: { engine?: EngineTrace | null }) {
   const [open, setOpen] = useState(false);
   if (!engine) return null;
   const maxWeight = Math.max(...Object.values(engine.weights), 0.001);
@@ -1225,7 +1230,7 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
             <GlassInfo
               hintKey="weather"
               extra={
-                prediction.context.weather_samples !== undefined
+                prediction.context.weather_samples != null
                   ? `${prediction.context.weather_samples.toLocaleString()} OpenF1 weather samples aggregated across all weekend sessions.`
                   : undefined
               }
@@ -1241,11 +1246,11 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
                 {prediction.context.rain ? 'RAIN RISK' : 'DRY'}
               </span>
             </GlassInfo>
-            {prediction.context.track_temp !== undefined && (
+            {prediction.context.track_temp != null && (
               <span className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-mono text-zinc-200 bg-white/[0.04] border border-white/[0.08]">
                 <Thermometer size={14} className="text-zinc-500" />
                 {prediction.context.track_temp}°C Track
-                {prediction.context.air_temp !== undefined && (
+                {prediction.context.air_temp != null && (
                   <span className="text-zinc-500">/ {prediction.context.air_temp}°C Air</span>
                 )}
               </span>
@@ -1266,6 +1271,18 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
                 <span className="text-[9px] text-zinc-600 ml-1">MC ×4000</span>
               </span>
             </GlassInfo>
+            {prediction.context.grid_provisional === true && (
+              <span
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-[11px] font-mono text-amber-200 bg-amber-500/[0.07] border border-amber-500/25"
+                title="The grid is not the official starting grid, so grid penalties and pit-lane starts may be missing."
+              >
+                <AlertTriangle size={13} className="shrink-0 text-amber-400" />
+                Provisional grid: penalties may be missing
+                {prediction.context.grid_source && (
+                  <span className="text-amber-200/60">({prediction.context.grid_source})</span>
+                )}
+              </span>
+            )}
           </>
         )}
       </div>
@@ -1345,7 +1362,7 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
             {selectedDriver ? (
               <DriverDetail
                 driver={selectedDriver}
-                engine={prediction.context.engine}
+                engine={prediction.context.engine ?? undefined}
                 rank={
                   (prediction.predictions.findIndex(
                     (p) => p.driver_number === selectedDriver.driver_number,
@@ -1371,7 +1388,7 @@ export const PredictionsPanel: React.FC<PredictionsPanelProps> = memo(function P
                   Predicted Race Outcome
                 </h3>
                 <p className="text-xs font-medium text-zinc-400">
-                  {prediction.context.circuit} · {prediction.context.country} — hover any number for
+                  {[prediction.context.circuit, prediction.context.country].filter(Boolean).join(' · ') || '—'} — hover any number for
                   its meaning, click a row for the full breakdown
                 </p>
               </div>

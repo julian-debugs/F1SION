@@ -124,13 +124,28 @@ class PredictionContext(BaseModel):
     country: Optional[str] = Field(None, description="Host country")
     location: Optional[str] = Field(None, description="Circuit location / city")
     date: Optional[str] = Field(None, description="Race start timestamp")
-    rain: bool = Field(False, description="Wet-race flag aggregated over the weekend")
+    rain: bool = Field(
+        False,
+        description=(
+            "True when conditions were majority-wet in practice or qualifying "
+            "(pre-race sessions only; race-session weather is never used)"
+        ),
+    )
     air_temp: Optional[float] = Field(None, description="Mean air temperature (°C)")
     track_temp: Optional[float] = Field(None, description="Mean track temperature (°C)")
     model_source: str = Field(..., description="Prediction engine used (ML blend or baseline)")
     weather_samples: Optional[int] = Field(
         None,
-        description="Total OpenF1 weather samples aggregated across the weekend sessions",
+        description=(
+            "Total OpenF1 weather samples aggregated from the pre-race "
+            "sessions only (race-session weather is never used)"
+        ),
+    )
+    weather_sessions: Optional[list[str]] = Field(
+        None,
+        description=(
+            "Names of the pre-race sessions that supplied the weather summary"
+        ),
     )
     sprint_weekend: Optional[bool] = Field(
         None, description="True if the weekend included a sprint format"
@@ -140,6 +155,21 @@ class PredictionContext(BaseModel):
     )
     practice_note: Optional[str] = Field(
         None, description="Human-readable note on practice data availability"
+    )
+    grid_source: Optional[str] = Field(
+        None,
+        description=(
+            "Origin of the race-wide grid used for grid_position: "
+            "'starting_grid' (official), 'qualifying_result' or "
+            "'qualifying_lap_order' (fallbacks); null when no grid is known"
+        ),
+    )
+    grid_provisional: Optional[bool] = Field(
+        None,
+        description=(
+            "True when the grid is not the official starting_grid, so "
+            "grid penalties and pit-lane starts may be missing"
+        ),
     )
     engine: Optional[dict] = Field(
         None,

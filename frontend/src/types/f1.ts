@@ -121,7 +121,7 @@ export interface DnfDetail {
 export interface SimDistribution {
   /** Share of simulated races this driver did not finish */
   p_dnf: number;
-  /** Probability of finishing at position i for i = 1..20 */
+  /** Probability of finishing at position i for i = 1..N, where N is the field size (histogram length; 22 cars in 2026) */
   histogram: number[];
   percentiles: {
     p10: number | null;
@@ -153,7 +153,9 @@ export interface DataQuality {
   practice_laps: number;
   longrun_laps: number;
   practice_session_count?: number;
-  sprint_weekend?: boolean;
+  sprint_weekend?: boolean | null;
+  /** Lineage of grid_position: e.g. 'starting_grid', 'qualifying_result', 'qualifying_lap_order'; null when no grid is known */
+  grid_source?: string | null;
 }
 
 /** Race-level transparency trace of the prediction engine. */
@@ -172,25 +174,32 @@ export interface EngineTrace {
 }
 
 export interface PredictionContext {
-  circuit?: string;
-  country?: string;
-  location?: string;
-  date?: string;
+  circuit?: string | null;
+  country?: string | null;
+  location?: string | null;
+  date?: string | null;
+  /** True when conditions were majority-wet in practice or qualifying (pre-race sessions only; race-session weather is never used) */
   rain: boolean;
-  air_temp?: number;
-  track_temp?: number;
+  air_temp?: number | null;
+  track_temp?: number | null;
   /** e.g. "xgboost + baseline blend" or "deterministic baseline" */
   model_source: string;
-  /** Total OpenF1 weather samples aggregated across the weekend */
-  weather_samples?: number;
+  /** Weather samples aggregated from pre-race sessions only (never the Race) */
+  weather_samples?: number | null;
+  /** Names of the pre-race sessions that fed the weather summary */
+  weather_sessions?: string[] | null;
   /** True if the weekend included a sprint format */
   sprint_weekend?: boolean;
   /** Practice sessions that contributed data */
-  practice_sessions?: string[];
+  practice_sessions?: string[] | null;
   /** Note on practice data availability */
-  practice_note?: string;
+  practice_note?: string | null;
+  /** Origin of the race-wide grid: 'starting_grid' (official), 'qualifying_result' or 'qualifying_lap_order'; null when unknown */
+  grid_source?: 'starting_grid' | 'qualifying_result' | 'qualifying_lap_order' | null;
+  /** True when the grid is not the official starting_grid (penalties / pit-lane starts may be missing) */
+  grid_provisional?: boolean | null;
   /** Engine trace (weights, blend, simulation parameters) */
-  engine?: EngineTrace;
+  engine?: EngineTrace | null;
 }
 
 /** One driver's race prediction (identity fields + model output). */
