@@ -3,6 +3,13 @@
  * Mirrors the backend Pydantic schemas in app.models.schemas.
  */
 
+export interface Health {
+  status: string;
+  service: string;
+  /** True when POST /api/shutdown is active (dev session started via run_dev.sh). */
+  shutdown_enabled?: boolean;
+}
+
 export interface Session {
   session_key: number;
   meeting_key: number;
@@ -145,6 +152,8 @@ export interface DataQuality {
   quali_laps: number;
   practice_laps: number;
   longrun_laps: number;
+  practice_session_count?: number;
+  sprint_weekend?: boolean;
 }
 
 /** Race-level transparency trace of the prediction engine. */
@@ -174,6 +183,12 @@ export interface PredictionContext {
   model_source: string;
   /** Total OpenF1 weather samples aggregated across the weekend */
   weather_samples?: number;
+  /** True if the weekend included a sprint format */
+  sprint_weekend?: boolean;
+  /** Practice sessions that contributed data */
+  practice_sessions?: string[];
+  /** Note on practice data availability */
+  practice_note?: string;
   /** Engine trace (weights, blend, simulation parameters) */
   engine?: EngineTrace;
 }

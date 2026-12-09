@@ -12,6 +12,10 @@ class HealthResponse(BaseModel):
     """Health check response payload."""
     status: str = Field(..., description="Service status indicator")
     service: str = Field(..., description="Service name")
+    shutdown_enabled: Optional[bool] = Field(
+        None,
+        description="True when POST /api/shutdown is active (dev session started via run_dev.sh)",
+    )
 
 
 class SessionResponse(BaseModel):
@@ -127,6 +131,15 @@ class PredictionContext(BaseModel):
     weather_samples: Optional[int] = Field(
         None,
         description="Total OpenF1 weather samples aggregated across the weekend sessions",
+    )
+    sprint_weekend: Optional[bool] = Field(
+        None, description="True if the weekend included a sprint format"
+    )
+    practice_sessions: Optional[list[str]] = Field(
+        None, description="Names of the practice sessions that contributed data"
+    )
+    practice_note: Optional[str] = Field(
+        None, description="Human-readable note on practice data availability"
     )
     engine: Optional[dict] = Field(
         None,

@@ -4,9 +4,19 @@ Defines endpoints for querying F1 sessions, track layouts, driver standings,
 telemetry curves, and machine learning prediction inference.
 """
 
+import asyncio
+import os
+import signal
 from typing import Any, Optional
-from fastapi import APIRouter, HTTPException, Query
 
+from fastapi import APIRouter, HTTPException, Query, Request
+
+from app.config import (
+    SHUTDOWN_HEADER,
+    SHUTDOWN_HEADER_VALUE,
+    allowed_origins,
+    shutdown_enabled,
+)
 from app.data.openf1 import OpenF1Client
 from app.ml.features import build_weekend_features, resolve_weekend
 from app.ml.predictor import predict_race
@@ -32,7 +42,7 @@ client = OpenF1Client(cache_enabled=True)
 )
 async def health_check() -> HealthResponse:
     """Verifies that the backend service is healthy and responsive."""
-    return HealthResponse(status="ok", service="F1SION")
+    return HealthResponse(status="ok", service="F1SION", shutdown_enabled=shutdown_enabled())
 
 
 @router.get(
@@ -296,28 +306,70 @@ async def predict_race_endpoint(
         ) from exc
 
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+
+
+def _supervisor_pid() -> Optional[int]:
+    """Parse F1SION_SUPERVISOR_PID; only plain PIDs > 1 are accepted."""
+    raw = os.environ.get("F1SION_SUPERVISOR_PID", "").strip()
+    if not raw.isdigit():
+        return None
+    pid = int(raw)
+    return pid if pid > 1 else None
+
+
 @router.post(
     "/shutdown",
-    summary="Shutdown server",
-    description="Gracefully shuts down the F1SION backend and development services.",
+    summary="Shutdown dev session",
+    description=(
+        "Stops the local F1SION dev session (backend and Vite). Disabled unless the "
+        "server was started with F1SION_ALLOW_SHUTDOWN=1 (run_dev.sh does this). "
+        "Requires a loopback client, header 'X-F1SION-Action: shutdown', and, if an "
+        "Origin header is sent, an allowed origin. Returns 403 otherwise."
+    ),
 )
-async def shutdown_service() -> dict[str, str]:
-    """Gracefully terminates the backend process via SIGTERM after sending response."""
-    import asyncio
-    import os
-    import signal
+async def shutdown_service(request: Request) -> dict[str, str]:
+    """Terminates the supervising dev session (or this process) after the response is sent.
+
+    Threat model: the guard stops a *browser* from being tricked into shutting
+    the server down (CSRF / DNS rebinding) via three layers: opt-in flag
+    (F1SION_ALLOW_SHUTDOWN), a custom header (forces a CORS preflight that only
+    allowed origins pass) and an Origin allow-list. It does NOT stop other local
+    processes, which can set any header. The loopback check is weak behind the
+    Vite dev proxy (the proxy connects from loopback for every request), and
+    X-Forwarded-For is deliberately ignored/untrusted, so it must not be relied on.
+    """
+    if not shutdown_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Shutdown is disabled. Start the app with ./run_dev.sh to enable it.",
+        )
+    client_host = request.client.host if request.client else None
+    if client_host not in _LOOPBACK_HOSTS:
+        raise HTTPException(status_code=403, detail="Shutdown is only allowed from localhost.")
+    if request.headers.get(SHUTDOWN_HEADER) != SHUTDOWN_HEADER_VALUE:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Missing required header '{SHUTDOWN_HEADER}: {SHUTDOWN_HEADER_VALUE}'.",
+        )
+    origin = request.headers.get("origin")
+    if origin is not None and origin.rstrip("/") not in allowed_origins():
+        raise HTTPException(status_code=403, detail="Origin not allowed.")
 
     async def _terminate() -> None:
         await asyncio.sleep(0.5)
-        # Send SIGTERM to current process and parent process group
-        try:
-            os.kill(os.getpid(), signal.SIGTERM)
-        except Exception:
-            pass
+        supervisor = _supervisor_pid()
+        if supervisor is not None:
+            try:
+                # The supervisor's trap stops backend + Vite cleanly.
+                os.kill(supervisor, signal.SIGTERM)
+                return
+            except OSError:
+                pass  # supervisor gone: fall back to stopping the backend itself
+        os.kill(os.getpid(), signal.SIGTERM)
 
     asyncio.create_task(_terminate())
     return {
         "status": "shutting_down",
         "message": "F1SION services shutting down cleanly.",
     }
-
