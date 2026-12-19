@@ -97,6 +97,24 @@ export interface DriverTrajectory {
   points: TrajectoryPoint[];
 }
 
+/** One raw car_data sample; missing channels stay null. */
+export interface TelemetrySample {
+  t: number; // Seconds since lap start
+  speed: number; // km/h
+  throttle?: number | null; // Percent
+  brake?: boolean | null; // On/off in the source data
+  gear?: number | null;
+}
+
+export interface LapTelemetry {
+  driver_number: number;
+  lap_number?: number | null;
+  lap_duration: number;
+  /** Best officially classified time; null if unknown */
+  classified_best?: number | null;
+  samples: TelemetrySample[];
+}
+
 /* ---------------------- Race Predictor (app.ml) ---------------------- */
 
 /** One feature's contribution to the baseline pace-index (Engine Room). */

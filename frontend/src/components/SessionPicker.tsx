@@ -16,7 +16,7 @@ export const SessionPicker: React.FC<SessionPickerProps> = memo(function Session
   onSelectSession,
 }) {
   return (
-    <div className="flex items-center gap-2 min-w-0 shrink-0 md:ml-auto">
+    <div className="flex items-center gap-2 min-w-0 max-w-full md:shrink-0 md:ml-auto">
       <div className="glass-control relative flex items-center px-2.5 py-1 rounded-lg min-w-0">
         <Radio size={ICON.sm} className="text-zinc-400 mr-2 shrink-0" aria-hidden="true" />
         <select

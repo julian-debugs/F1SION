@@ -3,7 +3,7 @@
  * Provides typed asynchronous methods to interact with the FastAPI backend.
  */
 
-import { Driver, DriverLap, DriverTrajectory, Health, RacePrediction, Session, TrackLayout } from '../types/f1';
+import { Driver, DriverLap, DriverTrajectory, Health, LapTelemetry, RacePrediction, Session, TrackLayout } from '../types/f1';
 
 const API_BASE = '/api';
 
@@ -47,6 +47,15 @@ export async function fetchDriverTrajectory(sessionKey: number, driverNumber: nu
   const res = await fetch(`${API_BASE}/sessions/${sessionKey}/drivers/${driverNumber}/trajectory`);
   if (!res.ok) {
     throw new Error(`Failed to fetch trajectory for driver ${driverNumber}: ${res.statusText}`);
+  }
+  return res.json();
+}
+
+export async function fetchLapTelemetry(sessionKey: number, driverNumber: number): Promise<LapTelemetry> {
+  const res = await fetch(`${API_BASE}/sessions/${sessionKey}/drivers/${driverNumber}/telemetry`);
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(typeof body?.detail === 'string' ? body.detail : `Failed to fetch telemetry: ${res.statusText}`);
   }
   return res.json();
 }

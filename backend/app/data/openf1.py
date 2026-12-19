@@ -335,6 +335,69 @@ class OpenF1Client:
             "duration_sector_3": fastest.get("duration_sector_3"),
             "compound": fastest.get("compound", "UNKNOWN"),
             "date_start": fastest.get("date_start"),
+            "lap_number": fastest.get("lap_number"),
+        }
+
+    async def get_lap_telemetry(
+        self, session_key: int, driver_number: int
+    ) -> Optional[dict[str, Any]]:
+        """Returns the raw car_data samples of the driver's fastest lap.
+
+        Samples keep their own timestamps (seconds since lap start) and are
+        neither interpolated nor smoothed. Brake is on/off in the source
+        data, so it is exposed as a boolean.
+
+        Returns:
+            Dictionary with lap number, lap duration and chronological
+            samples, or None when there is no lap or no usable car_data.
+        """
+        lap = await self.get_driver_fastest_lap(session_key, driver_number)
+        if not lap:
+            return None
+
+        start_dt = datetime.fromisoformat(lap["date_start"])
+        duration = float(lap["lap_duration"])
+        fmt = "%Y-%m-%dT%H:%M:%S.%f"
+        car = await self.get(
+            "car_data",
+            {
+                "session_key": session_key,
+                "driver_number": driver_number,
+                "date>=": start_dt.strftime(fmt)[:-3],
+                "date<=": (start_dt + timedelta(seconds=duration)).strftime(fmt)[:-3],
+            },
+        )
+
+        samples: list[dict[str, Any]] = []
+        last_t = -1.0
+        for c in sorted(car, key=lambda q: q.get("date") or ""):
+            if c.get("speed") is None or not c.get("date"):
+                continue
+            t = (datetime.fromisoformat(c["date"]) - start_dt).total_seconds()
+            if t < 0 or t > duration or t <= last_t:
+                continue
+            last_t = t
+            # OpenF1 emits out-of-range markers (e.g. 104): treat them as missing
+            brake = c.get("brake")
+            throttle = c.get("throttle")
+            samples.append(
+                {
+                    "t": round(t, 3),
+                    "speed": c["speed"],
+                    "throttle": throttle if throttle is not None and 0 <= throttle <= 100 else None,
+                    "brake": {0: False, 100: True}.get(brake),
+                    "gear": c.get("n_gear"),
+                }
+            )
+
+        if len(samples) < 2:
+            return None
+
+        return {
+            "driver_number": driver_number,
+            "lap_number": lap.get("lap_number"),
+            "lap_duration": duration,
+            "samples": samples,
         }
 
     async def get_driver_trajectory(

@@ -168,7 +168,7 @@ cd frontend
 npm test
 ```
 
-The test suites never call the live OpenF1 API: `backend/tests/conftest.py` makes any outbound httpx request fail. Backend tests cover the shutdown guard, health flag and CORS policy, the offline ML pipeline (`backend/tests/test_ml_pipeline.py`), the OpenF1 cache validity rules (`test_openf1_cache.py`) and the drivers and cancelled-weekend API behaviour (`test_api_drivers.py`). Frontend tests live in `frontend/src/**/*.test.ts(x)`. Type check and build: `npm run build`.
+The test suites never call the live OpenF1 API: `backend/tests/conftest.py` makes any outbound httpx request fail. Backend tests cover the shutdown guard, health flag and CORS policy, the offline ML pipeline (`backend/tests/test_ml_pipeline.py`), the OpenF1 cache validity rules (`test_openf1_cache.py`) the drivers and cancelled-weekend API behaviour (`test_api_drivers.py`) and the lap telemetry endpoint (`test_api_telemetry.py`). Frontend tests live in `frontend/src/**/*.test.ts(x)`. Type check and build: `npm run build`.
 
 ---
 
@@ -196,6 +196,7 @@ The Predictions tab includes a collapsible "How this prediction came about" view
 Contract source: `backend/app/models/schemas.py`, `backend/app/api/routes.py`, mirrored in `frontend/src/types/f1.ts`.
 
 - `GET /api/sessions` returns `is_cancelled` (`boolean | null`) on every session. Cancelled weekends are hidden in the UI.
+- `GET /api/sessions/{session_key}/drivers/{driver_number}/telemetry` returns the raw `car_data` samples of the driver's fastest lap (about 3.7 Hz, not interpolated; `brake` is on/off), with `lap_number`, `lap_duration` and `classified_best` from the official classification. The Compare tab warns when the two times differ, which can mean the lap was deleted. It aligns the two laps by distance integrated from speed, so distance and the delta within the lap are approximate (within 0.1 s of the official sector gaps in the three 2026 qualifyings checked); the delta at the finish equals the lap time gap.
 - `GET /api/sessions/{session_key}/drivers` returns every `session_result` row, not only the roster. Driver numbers missing from the session roster are resolved from sibling sessions of the same meeting; if none has them, the entry is an explicit fallback (`name_acronym` `#N`, `team_name` `Unknown`). Roster drivers without a result come last with `position: null`. The optional `no_classification` flag (`boolean | null`) is true when there is no result row, a null position, DNS, or no qualifying time. Positions are never invented; the UI shows `—` or `No time` instead.
 - `GET /api/predictions/race?session_key=`: 404 with an explicit message for an unknown `session_key`, for a weekend whose Grand Prix was cancelled, or for a weekend without a Race session (for example testing); 502 when OpenF1 is unavailable or rate-limiting; 500 for other failures.
 - The qualifying session picker (`SessionPicker.tsx`) appears only in the Qualifying tab, not in the header. The Predictions tab has its own Grand Prix picker.
@@ -228,7 +229,7 @@ f1sion/
 │   ├── public/
 │   │   └── fonts/           # Titillium Web substitute + optional Formula 1 fonts
 │   ├── src/
-│   │   ├── components/      # CircuitMap, Leaderboard, Header, ErrorBoundary
+│   │   ├── components/      # CircuitMap, ComparePanel, Leaderboard, PredictionsPanel, Header, …
 │   │   ├── services/        # Typed API clients
 │   │   ├── types/           # TypeScript data interfaces
 │   │   ├── utils/           # Helper functions (with *.test.ts files)
@@ -255,6 +256,6 @@ f1sion/
 - [x] Phase 2: FastAPI endpoints with Pydantic contract validation
 - [x] Phase 3: Interactive SVG circuit geometry rendering with real-time car animation
 - [x] Phase 4: Race prediction engine (deterministic baseline, optional locally trained XGBoost blend, Monte-Carlo simulation, `/predictions/race`; see [docs/ml-model.md](docs/ml-model.md))
-- [ ] Phase 5: Telemetry comparison curves (Throttle, Brake, Speed delta)
+- [x] Phase 5: Telemetry comparison of two drivers' fastest qualifying laps (delta, speed, throttle, brake, gear, track map, ghost-car replay)
 - [ ] Phase 6: Tire degradation & pit window strategy simulator
 - [ ] Phase 7: Live WebSocket telemetry streaming
