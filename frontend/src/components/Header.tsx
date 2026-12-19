@@ -1,5 +1,5 @@
 import React, { memo } from 'react';
-import { Radio, Calendar, Watch, Activity, Power, Zap, Lock, GitCompareArrows } from 'lucide-react';
+import { Radio, Calendar, Watch, Activity, Power, Lock, GitCompareArrows } from 'lucide-react';
 import { ICON, T_CAPTION } from './detailStyles';
 
 interface HeaderProps {
@@ -31,9 +31,7 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
       <div className="flex flex-wrap items-center justify-between gap-4 md:grid md:grid-cols-[1fr_auto_1fr]">
         {/* Brand: F1SION */}
         <div className="flex items-center gap-3 md:justify-self-start">
-          <div className="h-9 w-9 rounded-xl bg-f1-red flex items-center justify-center">
-            <Zap className="text-white" size={ICON.lg} />
-          </div>
+          <img src="/logo.svg" alt="" className="h-9 w-9" />
           <div>
             <h1 className="text-xl font-f1-black tracking-wide uppercase flex items-center leading-none">
               <span className="text-f1-red">F1</span>
