@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Pause, Play, Square } from 'lucide-react';
+import { AlertTriangle, FastForward, Pause, Play, RotateCcw } from 'lucide-react';
 import { Driver, LapTelemetry, Session, TrackLayout } from '../types/f1';
 import { fetchDrivers, fetchLapTelemetry, fetchTrackLayout } from '../services/api';
 import { buildTrace, deltaAt, interpolate, miniSectors, sampleAt } from '../utils/telemetry';
@@ -14,8 +14,6 @@ import { ERROR_BOX, ICON, T_BODY, T_CAPTION, T_TITLE, T_VALUE, WARN_BADGE } from
 
 const MINI_SECTORS = 25;
 const FALLBACK_COLOUR = '#e4e4e7';
-const CONTROL =
-  'glass-control rounded-lg px-2.5 py-1 text-body font-semibold text-zinc-300 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40';
 
 /** True when two #RRGGBB colours are too close to tell apart (team mates). */
 const similar = (x: string, y: string) =>
@@ -53,18 +51,6 @@ const DeltaMap: React.FC<{ layout: TrackLayout; a: LapSeries; b: LapSeries; curs
     y: interpolate(fractions, points.map((p) => p.y), s),
   });
 
-  const clearance = (c: { x: number; y: number }) => Math.min(...points.map((p) => Math.hypot(p.x - c.x, p.y - c.y)));
-
-  // Start label beside the line, perpendicular to the first bit of track
-  const ahead = at(0.01);
-  const dx = ahead.x - points[0].x;
-  const dy = ahead.y - points[0].y;
-  const norm = Math.hypot(dx, dy) || 1;
-  // Of the two sides, take the one further away from the rest of the track
-  const [label] = [-1, 1]
-    .map((side) => ({ x: points[0].x - (side * dy * 66) / norm, y: points[0].y + (side * dx * 66) / norm }))
-    .sort((p, q) => clearance(q) - clearance(p));
-
   // Crop to the track plus room for the car and start labels
   const xs = points.map((p) => p.x);
   const ys = points.map((p) => p.y);
@@ -89,13 +75,6 @@ const DeltaMap: React.FC<{ layout: TrackLayout; a: LapSeries; b: LapSeries; curs
         );
       })}
       <circle cx={points[0].x} cy={points[0].y} r={9} fill="white" stroke="#e10600" strokeWidth={4} />
-      {/* Hidden during a replay: the car labels need the room */}
-      {!cars && (
-        <g transform={`translate(${label.x}, ${label.y})`}>
-          <rect x={-46} y={-18} width={92} height={36} rx={18} fill="rgba(7,8,11,0.85)" stroke="rgba(255,255,255,0.35)" />
-          <text y={7} textAnchor="middle" fill="white" fontSize={21} fontFamily="monospace">Start</text>
-        </g>
-      )}
       {cars &&
         ([[a, cars.a, -34], [b, cars.b, 34]] as const).map(([lap, s, offset]) => (
           <g key={lap.label} transform={`translate(${at(s).x}, ${at(s).y})`}>
@@ -292,20 +271,44 @@ export const ComparePanel: React.FC<ComparePanelProps> = ({ sessions, selectedSe
                 </div>
               </>
             )}
-            <div className="mt-auto flex flex-wrap items-center justify-center gap-2">
-              <button type="button" onClick={toggle} className={`${CONTROL} flex w-24 items-center justify-center gap-1.5`}>
-                {playing ? <Pause size={ICON.sm} /> : <Play size={ICON.sm} />}
-                {playing ? 'Pause' : 'Play'}
+            {/* Same controls as the Qualifying tab */}
+            <div className="mt-auto flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={toggle}
+                className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-f1-red hover:bg-f1-red-hover text-white font-semibold text-body transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+              >
+                {playing ? <Pause size={ICON.md} /> : <Play size={ICON.md} />}
+                <span>{playing ? 'Pause' : 'Play'}</span>
               </button>
-              <button type="button" onClick={stop} disabled={time === null} aria-label="Stop replay and show full laps" title="Show full laps" className={`${CONTROL} disabled:opacity-40`}>
-                <Square size={ICON.sm} />
+              <button
+                type="button"
+                onClick={stop}
+                disabled={time === null}
+                className="glass-control p-1.5 rounded-lg text-zinc-300 hover:text-white disabled:opacity-40 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+                title="Reset and show full laps"
+                aria-label="Reset replay and show full laps"
+              >
+                <RotateCcw size={ICON.md} />
               </button>
-              {[0.5, 1, 2, 4].map((v) => (
-                <button key={v} type="button" onClick={() => setSpeed(v)} aria-pressed={speed === v} className={`${CONTROL} ${speed === v ? 'bg-white/[0.12] text-white' : ''}`}>
-                  {v}x
-                </button>
-              ))}
-              <span className={`${T_VALUE} h-5 basis-full text-center`}>{time === null ? '' : formatTimeMMSS(time)}</span>
+              <div className="flex items-center gap-1 glass-control p-1 rounded-lg ml-2">
+                <FastForward size={ICON.sm} className="text-zinc-400 mx-1" />
+                {[0.5, 1, 2, 4].map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setSpeed(v)}
+                    aria-pressed={speed === v}
+                    className={`px-2 py-0.5 rounded text-caption font-semibold transition-colors ${speed === v ? 'bg-white/[0.08] text-white' : 'text-zinc-400 hover:text-zinc-200'}`}
+                  >
+                    {v}x
+                  </button>
+                ))}
+              </div>
+              <div className="basis-full text-center text-body text-zinc-400">
+                Time: <span className="font-mono tabular-nums text-white font-semibold">{formatTimeMMSS(time ?? 0)}</span>{' '}
+                <span className="font-mono tabular-nums">/ {formatTimeMMSS(Math.max(laps.a.lap_duration, laps.b.lap_duration))}</span>
+              </div>
             </div>
           </Panel>
           <Panel className="lg:col-span-7 p-4 lg:overflow-y-auto">
