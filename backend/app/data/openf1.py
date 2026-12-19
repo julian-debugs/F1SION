@@ -77,7 +77,13 @@ class OpenF1Client:
             .replace(">", "gt")
             .replace("<", "lt")
         )
-        return CACHE_DIR / f"{safe_name}.json"
+        # The name is built from request values: refuse anything that would
+        # resolve outside the cache directory.
+        base = os.path.normpath(str(CACHE_DIR))
+        path = os.path.normpath(os.path.join(base, f"{safe_name}.json"))
+        if not path.startswith(base + os.sep):
+            raise ValueError("Cache path escapes the cache directory")
+        return Path(path)
 
     # ------------------------------------------------------------------
     # Cache validity

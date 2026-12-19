@@ -130,3 +130,11 @@ async def test_cache_is_valid_matches_get(env: Env) -> None:
     assert env.client._get_cache_path("drivers", {"session_key": KEY}) == f  # path scheme unchanged
     _write(f, [{"driver_number": 51}], END + timedelta(hours=2))
     assert env.client.cache_is_valid("drivers", {"session_key": KEY}) is True
+
+
+def test_cache_path_cannot_leave_the_cache_directory() -> None:
+    client = OpenF1Client()
+    normal = client._get_cache_path("car_data", {"session_key": 1, "date>=": "2026-12-05T14:00:00.000"})
+    assert normal.name == "car_data_dategt==2026-12-05T14_00_00.000_session_key=1.json"
+    hostile = client._get_cache_path("laps", {"session_key": "/../../etc/passwd"})
+    assert hostile.parent == normal.parent
