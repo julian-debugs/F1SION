@@ -13,7 +13,7 @@ F1 analytics, prediction and simulation platform: qualifying playback on an inte
 ```
 backend/app/main.py            FastAPI app + CORS (origins from config)
 backend/app/config.py          env-driven settings: CORS origins, shutdown guard flag
-backend/app/api/routes.py      all /api endpoints (sessions, track, drivers, lap, trajectory, laps, predictions/race, health, shutdown)
+backend/app/api/routes.py      all /api endpoints (sessions, track, drivers, lap, trajectory, telemetry, laps, predictions/race, health, shutdown)
 backend/app/models/schemas.py  Pydantic response contracts
 backend/app/data/openf1.py     OpenF1 client + cache
 backend/app/ml/features.py     weekend feature bundle (pace, long-run, grid, track history, form, weather)
@@ -25,8 +25,8 @@ backend/scripts/evaluate_model.py  offline LOSO + forward-chaining evaluation, w
 backend/scripts/train_model.py  writes race_model.pkl only if the report verdict is ship
 backend/scripts/explore_f1.py  FastF1 exploration (not used at runtime)
 backend/tests/                 pytest suite (conftest blocks network access; test_ml_pipeline.py is offline)
-frontend/src/App.tsx           dashboard shell (tabs: qualifying / predictions)
-frontend/src/components/       CircuitMap, PredictionsPanel, Leaderboard, Header, ErrorBoundary
+frontend/src/App.tsx           dashboard shell (tabs: qualifying / compare / predictions)
+frontend/src/components/       CircuitMap, ComparePanel, TelemetryCharts, PredictionsPanel, Leaderboard, Header, ErrorBoundary
 frontend/src/services/api.ts   typed fetch client
 frontend/src/types/f1.ts       TS mirror of the backend schemas
 frontend/src/utils/            helpers with vitest tests (*.test.ts)

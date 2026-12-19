@@ -117,6 +117,30 @@ class TrajectoryResponse(BaseModel):
     )
 
 
+class TelemetrySample(BaseModel):
+    """One raw car_data sample; missing channels stay null."""
+    t: float = Field(..., description="Seconds since lap start")
+    speed: float = Field(..., description="Speed in km/h")
+    throttle: Optional[float] = Field(None, description="Throttle in percent")
+    brake: Optional[bool] = Field(None, description="Brake applied (on/off in the source)")
+    gear: Optional[int] = Field(None, description="Engaged gear")
+
+
+class LapTelemetryResponse(BaseModel):
+    """Raw telemetry of a driver's fastest lap (actual data)."""
+    driver_number: int
+    lap_number: Optional[int] = None
+    lap_duration: float = Field(..., description="Lap duration in seconds")
+    classified_best: Optional[float] = Field(
+        None,
+        description=(
+            "Best time in the official session classification; differs from "
+            "lap_duration e.g. when the fastest lap was deleted. Null if unknown."
+        ),
+    )
+    samples: list[TelemetrySample]
+
+
 class DriverLapResponse(BaseModel):
     """Fastest lap and sector split times for an individual driver."""
     driver_number: int

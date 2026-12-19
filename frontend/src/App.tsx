@@ -4,6 +4,7 @@ import { SessionPicker } from './components/SessionPicker';
 import { CircuitMap } from './components/CircuitMap';
 import { Leaderboard } from './components/Leaderboard';
 import { PredictionsPanel } from './components/PredictionsPanel';
+import { ComparePanel } from './components/ComparePanel';
 import {
   fetchHealth,
   fetchDriverLap,
@@ -344,7 +345,7 @@ export const App: React.FC = () => {
       />
 
       {/* Error notification banner */}
-      {error && activeTab !== 'predictions' && (
+      {error && activeTab === 'qualifying' && (
         <div className={`mx-6 mt-3 px-4 py-2 ${ERROR_BOX} text-body flex items-center justify-between gap-3 z-40`}>
           <span className="flex items-center gap-2">
             <AlertTriangle size={ICON.md} className="shrink-0" />
@@ -363,6 +364,12 @@ export const App: React.FC = () => {
       <main className="flex-1 flex flex-col p-4 md:p-6 overflow-hidden gap-3">
         {activeTab === 'predictions' ? (
           <PredictionsPanel onActiveColorChange={handlePredictionColorChange} />
+        ) : activeTab === 'compare' ? (
+          <ComparePanel
+            sessions={sessions}
+            selectedSession={selectedSession}
+            onSelectSession={setSelectedSession}
+          />
         ) : (
         <>
         {/* Compact metrics strip with the session picker at its right end */}

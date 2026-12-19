@@ -1,5 +1,5 @@
 import React, { memo } from 'react';
-import { Radio, Calendar, Watch, Activity, Power, Zap, Lock } from 'lucide-react';
+import { Radio, Calendar, Watch, Activity, Power, Zap, Lock, GitCompareArrows } from 'lucide-react';
 import { ICON, T_CAPTION } from './detailStyles';
 
 interface HeaderProps {
@@ -21,6 +21,7 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
 }) {
   const tabs = [
     { id: 'qualifying', label: 'QUALIFYING', icon: Activity, locked: false },
+    { id: 'compare', label: 'COMPARE', icon: GitCompareArrows, locked: false },
     { id: 'race', label: 'RACE', icon: Radio, locked: true, badge: 'Soon' },
     { id: 'predictions', label: 'PREDICTIONS', icon: Watch, locked: false },
   ];
@@ -45,7 +46,7 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
         </div>
 
         {/* Navigation Tabs Bar */}
-        <nav className="glass-control flex items-center gap-1 p-1 rounded-xl">
+        <nav className="glass-control flex max-w-full items-center gap-1 overflow-x-auto p-1 rounded-xl">
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const isCurrent = activeTab === tab.id;

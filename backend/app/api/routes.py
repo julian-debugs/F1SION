@@ -26,6 +26,7 @@ from app.models.schemas import (
     DriverLapResponse,
     DriverResponse,
     HealthResponse,
+    LapTelemetryResponse,
     RacePredictionResponse,
     SessionResponse,
     TrackLayoutResponse,
@@ -330,6 +331,47 @@ async def get_driver_trajectory(session_key: int, driver_number: int) -> Traject
         raise HTTPException(
             status_code=500,
             detail=f"Failed to fetch driver trajectory: {str(exc)}",
+        ) from exc
+
+
+async def _classified_best(session_key: int, driver_number: int) -> Optional[float]:
+    """Best classified time of a driver, or None when results are unavailable."""
+    try:
+        results = await client.get_results(session_key)
+    except Exception:
+        return None
+    row = next((r for r in results if r.get("driver_number") == driver_number), None)
+    duration = row.get("duration") if row else None
+    # Qualifying: [Q1, Q2, Q3]; other sessions: a single number
+    values = duration if isinstance(duration, list) else [duration]
+    times = [v for v in values if isinstance(v, (int, float))]
+    return min(times) if times else None
+
+
+@router.get(
+    "/sessions/{session_key}/drivers/{driver_number}/telemetry",
+    response_model=LapTelemetryResponse,
+    summary="Get driver fastest-lap telemetry",
+    description="Raw car_data samples (speed, throttle, brake, gear) of the driver's fastest lap.",
+)
+async def get_driver_telemetry(session_key: int, driver_number: int) -> LapTelemetryResponse:
+    """Retrieves the unprocessed telemetry of the driver's fastest lap."""
+    try:
+        telemetry = await client.get_lap_telemetry(session_key, driver_number)
+        if not telemetry:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No telemetry available for driver {driver_number} in session {session_key}.",
+            )
+        return LapTelemetryResponse(
+            **telemetry,
+            classified_best=await _classified_best(session_key, driver_number),
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail=f"Failed to fetch telemetry: {str(exc)}"
         ) from exc
 
 
