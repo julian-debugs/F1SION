@@ -22,12 +22,14 @@ from app.config import (
 from app.data.openf1 import OpenF1Client
 from app.ml.features import build_weekend_features, resolve_weekend
 from app.ml.predictor import predict_race
+from app.ml.review import load_review
 from app.models.schemas import (
     DriverLapResponse,
     DriverResponse,
     HealthResponse,
     LapTelemetryResponse,
     RacePredictionResponse,
+    SeasonReviewResponse,
     SessionResponse,
     TrackLayoutResponse,
     TrajectoryResponse,
@@ -460,6 +462,40 @@ async def _no_race_detail(weekend: dict[str, Any]) -> str:
     if cancelled:
         return f"The {place} Grand Prix was cancelled - there is no race to predict."
     return f"No Grand Prix race session found for meeting {meeting_key} (e.g. testing)."
+
+
+@router.get(
+    "/review/season",
+    response_model=SeasonReviewResponse,
+    summary="Backtest of a finished season",
+    description=(
+        "Model predictions next to the official results for every Grand Prix of a "
+        "finished season. The predictions come from a model trained on earlier "
+        "seasons only (a backtest, not what F1SION showed before each race). The "
+        "artifact is generated locally by scripts/season_review.py."
+    ),
+)
+async def get_season_review(
+    year: int = Query(2026, ge=2023, le=2100, description="Championship season year"),
+) -> SeasonReviewResponse:
+    """Serves the stored season backtest, or 404 naming the script to run."""
+    try:
+        review = load_review(year)
+        if review is not None:
+            return SeasonReviewResponse(**review)
+    except (OSError, ValueError):
+        raise HTTPException(
+            status_code=500,
+            detail=f"The season review for {year} is unreadable. Generate it again with scripts/season_review.py.",
+        ) from None
+    if review is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"No season review for {year}. Generate it locally with "
+                f"`cd backend && .venv/bin/python scripts/season_review.py --year {year}`."
+            ),
+        )
 
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}

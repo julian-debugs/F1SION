@@ -17,6 +17,7 @@ An F1 analytics, prediction and simulation platform built on [OpenF1](https://op
 | --- | --- |
 | 🏎️ **Qualifying** | Fastest laps replayed on the circuit with live sector timing and speed |
 | 👻 **Compare** | Two drivers, one lap: delta, speed, throttle, brake, gear and ghost cars |
+| 🕰️ **Review** | The 2026 season replayed: what a model trained on earlier seasons predicted, next to the official results |
 | 🔮 **Predictions** | Pace-index baseline, optional XGBoost blend and 4,000 Monte-Carlo races |
 
 ---
@@ -28,6 +29,9 @@ An F1 analytics, prediction and simulation platform built on [OpenF1](https://op
 
 ### Compare
 ![Compare tab with a paused ghost-car replay and telemetry traces](docs/screenshots/compare.jpg)
+
+### Review
+![Review tab with predicted order against official result for one race](docs/screenshots/review.jpg)
 
 ### Predictions
 ![Predictions tab with the simulated podium and probabilities](docs/screenshots/predictions.jpg)
@@ -169,12 +173,23 @@ The running app reads only the OpenF1 API. FastF1 is used solely by the explorat
 
 ---
 
+## 🕰️ Season review
+
+The Review tab replays a finished season: for every Grand Prix, the order a model trained on **earlier seasons only** would have predicted, next to the official result. It is a backtest, not what F1SION showed before each race. The summary also compares the model with the plain baseline and with "finish = grid". Generate the data locally once, from `backend/`:
+
+```bash
+.venv/bin/python scripts/season_review.py --year 2026
+```
+
+The script refuses to write unless it reproduces the numbers in `eval_report.json`. A fresh clone has no review file, and the tab then shows this command. Method and limits: [docs/ml-model.md](docs/ml-model.md), section 9.1.
+
 ## 🔌 API behaviour
 
 Contract source: `backend/app/models/schemas.py`, `backend/app/api/routes.py`, mirrored in `frontend/src/types/f1.ts`.
 
 - `GET /api/sessions` returns `is_cancelled` (`boolean | null`) on every session. Cancelled weekends are hidden in the UI.
 - `GET /api/sessions/{session_key}/drivers/{driver_number}/telemetry` returns the raw `car_data` samples of the driver's fastest lap (about 3.7 Hz, not interpolated; `brake` is on/off), with `lap_number`, `lap_duration` and `classified_best` from the official classification. The Compare tab warns when the two times differ, which can mean the lap was deleted. It aligns the two laps by distance integrated from speed, so distance and the delta within the lap are approximate (within 0.1 s of the official sector gaps in the three 2026 qualifyings checked); the delta at the finish equals the lap time gap.
+- `GET /api/review/season?year=` returns the stored backtest (predictions, simulated probabilities and official results per race and driver). It answers 404 with the generating command when `season_review_<year>.json` does not exist.
 - `GET /api/sessions/{session_key}/drivers` returns every `session_result` row, not only the roster. Driver numbers missing from the session roster are resolved from sibling sessions of the same meeting; if none has them, the entry is an explicit fallback (`name_acronym` `#N`, `team_name` `Unknown`). Roster drivers without a result come last with `position: null`. The optional `no_classification` flag (`boolean | null`) is true when there is no result row, a null position, DNS, or no qualifying time. Positions are never invented; the UI shows `—` or `No time` instead.
 - `GET /api/predictions/race?session_key=`: 404 with an explicit message for an unknown `session_key`, for a weekend whose Grand Prix was cancelled, or for a weekend without a Race session (for example testing); 502 when OpenF1 is unavailable or rate-limiting; 500 for other failures.
 - The qualifying session picker (`SessionPicker.tsx`) appears only in the Qualifying tab, not in the header. The Predictions tab has its own Grand Prix picker.
@@ -199,7 +214,7 @@ cd frontend
 npm test
 ```
 
-The test suites never call the live OpenF1 API: `backend/tests/conftest.py` makes any outbound httpx request fail. Backend tests cover the shutdown guard, health flag and CORS policy, the offline ML pipeline (`backend/tests/test_ml_pipeline.py`), the OpenF1 cache validity rules (`test_openf1_cache.py`) the drivers and cancelled-weekend API behaviour (`test_api_drivers.py`) and the lap telemetry endpoint (`test_api_telemetry.py`). Frontend tests live in `frontend/src/**/*.test.ts(x)`. Type check and build: `npm run build`.
+The test suites never call the live OpenF1 API: `backend/tests/conftest.py` makes any outbound httpx request fail. Backend tests cover the shutdown guard, health flag and CORS policy, the offline ML pipeline (`backend/tests/test_ml_pipeline.py`), the OpenF1 cache validity rules (`test_openf1_cache.py`), the drivers and cancelled-weekend API behaviour (`test_api_drivers.py`), the lap telemetry endpoint (`test_api_telemetry.py`) and the season review endpoint (`test_api_review.py`). Frontend tests live in `frontend/src/**/*.test.ts(x)`. Type check and build: `npm run build`.
 
 ---
 
@@ -217,7 +232,7 @@ f1sion/
 │   │   ├── config.py        # F1SION_* environment settings (CORS origins, shutdown flag)
 │   │   └── main.py          # ASGI application entrypoint
 │   ├── cache/               # Local OpenF1 cache and ML dataset (git-ignored)
-│   ├── scripts/             # ml_dataset.py, evaluate_model.py, train_model.py, explore_f1.py (FastF1 exploration)
+│   ├── scripts/             # ml_dataset.py, evaluate_model.py, season_review.py, train_model.py, explore_f1.py (FastF1 exploration)
 │   ├── tests/               # pytest suite (network access blocked), incl. test_ml_pipeline.py
 │   ├── pytest.ini           # pytest configuration
 │   ├── requirements.txt     # Python runtime dependencies
@@ -228,7 +243,7 @@ f1sion/
 │   │   ├── logo.svg         # App logo and favicon
 │   │   └── fonts/           # Titillium Web substitute + optional Formula 1 fonts
 │   ├── src/
-│   │   ├── components/      # CircuitMap, ComparePanel, Leaderboard, PredictionsPanel, Header, …
+│   │   ├── components/      # CircuitMap, ComparePanel, ReviewPanel, Leaderboard, PredictionsPanel, Header, …
 │   │   ├── services/        # Typed API clients
 │   │   ├── types/           # TypeScript data interfaces
 │   │   ├── utils/           # Helper functions (with *.test.ts files)
@@ -256,7 +271,7 @@ f1sion/
 - [x] Circuit map with real-time qualifying replay
 - [x] Race prediction engine (baseline, optional XGBoost blend, Monte-Carlo; see [docs/ml-model.md](docs/ml-model.md))
 - [x] Telemetry comparison with ghost-car replay
-- [ ] 2026 season review: predictions against real results
+- [x] 2026 season review: predictions against real results (a backtest)
 - [ ] Tyre degradation and pit window strategy simulator
 - [ ] Live telemetry streaming (2027 season)
 

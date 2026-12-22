@@ -323,6 +323,22 @@ Notes:
 
 **Stale artifacts are served.** `load_model` does not read the report. If a later evaluation returns `do_not_ship`, an existing `race_model.pkl` keeps being served until someone deletes it by hand.
 
+### 9.1 Season backtest (Review tab)
+
+```bash
+cd backend
+.venv/bin/python scripts/season_review.py --year 2026   # offline, needs the dataset and eval_report.json
+```
+
+`scripts/season_review.py` replays every Grand Prix of a finished season with a model trained on strictly earlier seasons (for 2026: 2023-2025, nested selection as in the evaluation) and writes `backend/app/ml/artifacts/season_review_<year>.json` (gitignored). `GET /api/review/season?year=` serves it, answers 404 with the command above when it is missing, and the Review tab shows it.
+
+- **It is a backtest, not what F1SION showed before each race.** The served model is fitted on all four seasons and has seen 2026, so it is never used here.
+- **It reproduces the evaluation.** Before writing, the script compares its selected configuration and the per-race Spearman and rank-MAE of blend, baseline and naive (finish = grid) with `eval_report.json` (3 decimals) and checks the dataset `fetched_at`. On any difference it exits without writing. For 2026 it matches the LOSO 2026 fold.
+- **Results are official.** The shown result is the `session_result` position, or `NC` (not classified), DNS or DSQ. The training label that orders non-classified drivers by laps (limitation 15) is never displayed, and non-classified drivers are not placed on the result axis.
+- **Metrics use the classified scope.** The Spearman, rank-MAE and top-three figures in the Review tab compare the prediction with the official finishing order of the classified drivers only (`*_classified` in `race_metrics`). The gate against `eval_report.json` uses the evaluation's primary `*_all` scope, so the headline numbers of the evaluation (7.2, 7.3) are a different scope and are not comparable to the Review figures.
+- **Predicted order and errors.** `predicted_rank` is the rank of the served blend among all starters. The season error per driver and the biggest misses compare the result with the predicted order among the classified drivers (`expected_rank`), because retirements shift everyone behind them forward. Drivers are joined on `name_acronym`, and only drivers with at least five classified races get a season figure. The script stops if a classified driver has no prediction.
+- **2026 numbers (23 races, 2 cancelled; classified scope).** Spearman blend 0.830, baseline 0.832, finish = grid 0.766. Rank-MAE 2.10, 2.06 and 2.39. Top three found: 68%, 62% and 67%. The first-ranked driver won 12 of 23 races, the baseline's 11 and the driver on P1 of the grid 15. The model orders the field better than the grid does, but it does not name the winner better than the front row, and its top-three hit rate is about that of the grid. The grid is the official starting grid, which includes penalties (limitation 18). With 23 races these differences are small, and the baseline is as good as the blend on these figures.
+
 ## 10. Limitations
 
 These are the main limits on what the evidence supports. Read them before relying on any output.

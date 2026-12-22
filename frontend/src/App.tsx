@@ -5,6 +5,7 @@ import { CircuitMap } from './components/CircuitMap';
 import { Leaderboard } from './components/Leaderboard';
 import { PredictionsPanel } from './components/PredictionsPanel';
 import { ComparePanel } from './components/ComparePanel';
+import { ReviewPanel } from './components/ReviewPanel';
 import {
   fetchHealth,
   fetchDriverLap,
@@ -364,6 +365,8 @@ export const App: React.FC = () => {
       <main className="flex-1 flex flex-col p-4 md:p-6 overflow-y-auto lg:overflow-hidden gap-3">
         {activeTab === 'predictions' ? (
           <PredictionsPanel onActiveColorChange={handlePredictionColorChange} />
+        ) : activeTab === 'review' ? (
+          <ReviewPanel />
         ) : activeTab === 'compare' ? (
           <ComparePanel
             sessions={sessions}
