@@ -1,5 +1,5 @@
 import React, { memo } from 'react';
-import { Radio, Calendar, Watch, Activity, Power, Lock, GitCompareArrows } from 'lucide-react';
+import { Radio, Calendar, Watch, Activity, Power, Lock, GitCompareArrows, History } from 'lucide-react';
 import { ICON, T_CAPTION } from './detailStyles';
 
 interface HeaderProps {
@@ -22,6 +22,7 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
   const tabs = [
     { id: 'qualifying', label: 'QUALIFYING', icon: Activity, locked: false },
     { id: 'compare', label: 'COMPARE', icon: GitCompareArrows, locked: false },
+    { id: 'review', label: 'REVIEW', icon: History, locked: false },
     { id: 'race', label: 'RACE', icon: Radio, locked: true, badge: 'Soon' },
     { id: 'predictions', label: 'PREDICTIONS', icon: Watch, locked: false },
   ];

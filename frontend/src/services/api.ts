@@ -3,7 +3,7 @@
  * Provides typed asynchronous methods to interact with the FastAPI backend.
  */
 
-import { Driver, DriverLap, DriverTrajectory, Health, LapTelemetry, RacePrediction, Session, TrackLayout } from '../types/f1';
+import { Driver, DriverLap, DriverTrajectory, Health, LapTelemetry, RacePrediction, SeasonReview, Session, TrackLayout } from '../types/f1';
 
 const API_BASE = '/api';
 
@@ -103,6 +103,16 @@ export async function fetchRacePrediction(sessionKey: number): Promise<RacePredi
     // Backend sends a human-readable string `detail`; validation errors send arrays
     const detail = typeof body?.detail === 'string' ? body.detail : null;
     throw new Error(detail || `Prediction failed: ${res.status} ${res.statusText}`);
+  }
+  return res.json();
+}
+
+/** Backtest of a finished season; the error says how to generate it when missing. */
+export async function fetchSeasonReview(year: number): Promise<SeasonReview> {
+  const res = await fetch(`${API_BASE}/review/season?year=${year}`);
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(typeof body?.detail === 'string' ? body.detail : `Failed to load the season review: ${res.statusText}`);
   }
   return res.json();
 }

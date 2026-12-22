@@ -5,6 +5,7 @@ import { CircuitMap } from './components/CircuitMap';
 import { Leaderboard } from './components/Leaderboard';
 import { PredictionsPanel } from './components/PredictionsPanel';
 import { ComparePanel } from './components/ComparePanel';
+import { ReviewPanel } from './components/ReviewPanel';
 import {
   fetchHealth,
   fetchDriverLap,
@@ -361,9 +362,11 @@ export const App: React.FC = () => {
       )}
 
       {/* Main Viewport: tab-switched between Qualifying Analysis & Predictions */}
-      <main className="flex-1 flex flex-col p-4 md:p-6 overflow-hidden gap-3">
+      <main className="flex-1 flex flex-col p-4 md:p-6 overflow-y-auto lg:overflow-hidden gap-3">
         {activeTab === 'predictions' ? (
           <PredictionsPanel onActiveColorChange={handlePredictionColorChange} />
+        ) : activeTab === 'review' ? (
+          <ReviewPanel />
         ) : activeTab === 'compare' ? (
           <ComparePanel
             sessions={sessions}
@@ -413,9 +416,9 @@ export const App: React.FC = () => {
         </Panel>
 
         {/* Primary Workspace: ~65/35 split — wider circuit, leaner leaderboard */}
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-0">
+        <div className="lg:flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 lg:min-h-0">
           {/* Left 8 cols: Circuit Map & Telemetry Canvas */}
-          <div className="lg:col-span-8 h-full flex flex-col min-h-0">
+          <div className="lg:col-span-8 lg:h-full flex flex-col lg:min-h-0">
             <CircuitMap
               layout={layout}
               selectedDriver={selectedDriver}
@@ -428,7 +431,7 @@ export const App: React.FC = () => {
           </div>
 
           {/* Right 4 cols: Driver Leaderboard */}
-          <div className="lg:col-span-4 h-full flex flex-col min-h-0">
+          <div className="lg:col-span-4 h-[28rem] lg:h-full flex flex-col min-h-0">
             <Leaderboard
               drivers={drivers}
               selectedDriver={selectedDriver}

@@ -922,7 +922,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
       {/* Main SVG Track Canvas */}
       <div
         ref={measureStage}
-        className="circuit-stage relative flex-1 min-h-0 flex items-center justify-center p-1 overflow-hidden"
+        className="circuit-stage relative flex-1 min-h-[22rem] lg:min-h-0 flex items-center justify-center p-1 overflow-hidden"
       >
         <div className="circuit-grid pointer-events-none absolute inset-0" />
         <svg

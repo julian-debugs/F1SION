@@ -283,3 +283,98 @@ export interface RacePrediction {
   context: PredictionContext;
   predictions: DriverPrediction[];
 }
+
+/* ---------------------- Season review (backtest) ---------------------- */
+
+export interface ReviewMetrics {
+  spearman: number | null;
+  mae_rank: number | null;
+  top3: number | null;
+}
+
+export interface ReviewResult {
+  /** Official classified position; null if not classified */
+  position: number | null;
+  status: 'classified' | 'not_classified' | 'dns' | 'dsq' | 'no_result';
+  laps: number | null;
+}
+
+export interface ReviewDriver {
+  driver_number: number;
+  name_acronym: string;
+  full_name: string | null;
+  team_name: string | null;
+  team_colour: string | null;
+  grid_position: number | null;
+  /** Served blend: rank among all starters */
+  predicted_rank: number;
+  baseline_rank: number;
+  /** Simulated probabilities, not observed frequencies */
+  p_win: number;
+  p_podium: number;
+  p_points: number;
+  actual: ReviewResult;
+}
+
+export interface ReviewRace {
+  round: number;
+  circuit: string;
+  country: string | null;
+  date: string;
+  rain: boolean;
+  grid_source: string | null;
+  grid_provisional: boolean;
+  /** Keys: blend, baseline, naive (finish = grid) */
+  metrics: Record<string, ReviewMetrics>;
+  drivers: ReviewDriver[];
+}
+
+export interface ReviewMiss {
+  round: number;
+  circuit: string;
+  name_acronym: string;
+  team_colour: string | null;
+  /** Rank among all starters */
+  predicted_rank: number;
+  /** Predicted order among the classified drivers only */
+  expected_rank: number;
+  actual_position: number;
+  /** Result minus predicted order among classified drivers */
+  error: number;
+}
+
+export interface ReviewDriverSummary {
+  name_acronym: string;
+  races: number;
+  mean_abs_error: number;
+  /** Negative: finished better than predicted */
+  mean_error: number;
+}
+
+export interface ReviewSummary {
+  races: number;
+  /** Races with a classified winner (denominator of winner_hits) */
+  winner_races: number;
+  metrics: Record<string, ReviewMetrics>;
+  /** Races whose winner was ranked first: blend, baseline, grid_p1 */
+  winner_hits: Record<string, number>;
+  biggest_misses: ReviewMiss[];
+  drivers: ReviewDriverSummary[];
+}
+
+export interface SeasonReview {
+  year: number;
+  generated_at: string;
+  data_fetched_at: string;
+  protocol: {
+    trained_on: number[];
+    feature_set: string;
+    blend: Record<string, number>;
+    simulations: number;
+    grid: string;
+    reproduces_eval_report: boolean;
+  };
+  skipped: { circuit: string; date: string; reason: string }[];
+  summary: ReviewSummary;
+  races: ReviewRace[];
+}

@@ -245,3 +245,110 @@ class RacePredictionResponse(BaseModel):
             "shrinkage detail and the simulated finish-position distribution)."
         ),
     )
+
+
+class ReviewMetrics(BaseModel):
+    """Per-race ordering metrics of one method (None when too few drivers)."""
+    spearman: Optional[float] = Field(
+        None, description="Rank correlation with the official finishing order of the classified drivers"
+    )
+    mae_rank: Optional[float] = Field(None, description="Mean absolute rank error")
+    top3: Optional[float] = Field(None, description="Share of the true top three found")
+
+
+class ReviewResult(BaseModel):
+    """Official result of one driver (an actual result, not a label)."""
+    position: Optional[int] = Field(None, description="Official classified position; null if not classified")
+    status: Literal["classified", "not_classified", "dns", "dsq", "no_result"]
+    laps: Optional[int] = None
+
+
+class ReviewDriver(BaseModel):
+    """One driver in one backtested race: prediction next to the result."""
+    driver_number: int
+    name_acronym: str
+    full_name: Optional[str] = None
+    team_name: Optional[str] = None
+    team_colour: Optional[str] = None
+    grid_position: Optional[int] = None
+    predicted_rank: int = Field(..., description="Served blend: rank among all starters")
+    baseline_rank: int = Field(..., description="Deterministic baseline alone")
+    p_win: float = Field(..., description="Simulated win probability (not an observed frequency)")
+    p_podium: float
+    p_points: float
+    actual: ReviewResult
+
+
+class ReviewRace(BaseModel):
+    """One backtested Grand Prix."""
+    round: int
+    circuit: str
+    country: Optional[str] = None
+    date: str
+    rain: bool
+    grid_source: Optional[str] = None
+    grid_provisional: bool
+    metrics: dict[str, ReviewMetrics] = Field(..., description="Keys: blend, baseline, naive (finish = grid)")
+    drivers: list[ReviewDriver]
+
+
+class ReviewMiss(BaseModel):
+    """A large gap between predicted order and result."""
+    round: int
+    circuit: str
+    name_acronym: str
+    team_colour: Optional[str] = None
+    predicted_rank: int = Field(..., description="Rank among all starters")
+    expected_rank: int = Field(..., description="Predicted order among the classified drivers only")
+    actual_position: int
+    error: int = Field(..., description="Result minus predicted order among classified drivers")
+
+
+class ReviewDriverSummary(BaseModel):
+    """Season error of one driver (joined on name_acronym)."""
+    name_acronym: str
+    races: int
+    mean_abs_error: float
+    mean_error: float = Field(..., description="Negative: finished better than predicted")
+
+
+class ReviewSummary(BaseModel):
+    """Season aggregates over all backtested races."""
+    races: int
+    winner_races: int = Field(..., description="Races with a classified winner (denominator of winner_hits)")
+    metrics: dict[str, ReviewMetrics]
+    winner_hits: dict[str, int] = Field(..., description="Races whose winner was ranked first: blend, baseline, grid_p1")
+    biggest_misses: list[ReviewMiss]
+    drivers: list[ReviewDriverSummary]
+
+
+class ReviewProtocol(BaseModel):
+    """How the backtest was produced."""
+    trained_on: list[int]
+    feature_set: str
+    blend: dict[str, float]
+    simulations: int
+    grid: str
+    reproduces_eval_report: bool
+
+
+class ReviewSkipped(BaseModel):
+    """A scheduled race that is not in the review."""
+    circuit: str
+    date: str
+    reason: str
+
+
+class SeasonReviewResponse(BaseModel):
+    """Backtest of a finished season: model predictions against actual results.
+
+    A backtest by a model trained on earlier seasons only. It is not what
+    F1SION showed before each race.
+    """
+    year: int
+    generated_at: str
+    data_fetched_at: str
+    protocol: ReviewProtocol
+    skipped: list[ReviewSkipped]
+    summary: ReviewSummary
+    races: list[ReviewRace]
