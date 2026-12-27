@@ -1,5 +1,5 @@
 import React, { memo } from 'react';
-import { Radio, Calendar, Watch, Activity, Power, Lock, GitCompareArrows, History } from 'lucide-react';
+import { Radio, Calendar, Watch, Activity, Power, Lock, GitCompareArrows, History, Route } from 'lucide-react';
 import { ICON, T_CAPTION } from './detailStyles';
 
 interface HeaderProps {
@@ -23,15 +23,16 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
     { id: 'qualifying', label: 'QUALIFYING', icon: Activity, locked: false },
     { id: 'compare', label: 'COMPARE', icon: GitCompareArrows, locked: false },
     { id: 'review', label: 'REVIEW', icon: History, locked: false },
+    { id: 'strategy', label: 'STRATEGY', icon: Route, locked: false },
     { id: 'race', label: 'RACE', icon: Radio, locked: true, badge: 'Soon' },
     { id: 'predictions', label: 'PREDICTIONS', icon: Watch, locked: false },
   ];
 
   return (
     <header className="glass-bar sticky top-0 z-50 px-6 py-3">
-      <div className="flex flex-wrap items-center justify-between gap-4 md:grid md:grid-cols-[1fr_auto_1fr]">
+      <div className="flex flex-wrap items-center justify-between gap-4 xl:grid xl:grid-cols-[1fr_auto_1fr]">
         {/* Brand: F1SION */}
-        <div className="flex items-center gap-3 md:justify-self-start">
+        <div className="flex items-center gap-3 xl:justify-self-start">
           <img src="/logo.svg" alt="" className="h-9 w-9" />
           <div>
             <h1 className="text-xl font-f1-black tracking-wide uppercase flex items-center leading-none">
@@ -45,7 +46,8 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
         </div>
 
         {/* Navigation Tabs Bar */}
-        <nav className="glass-control flex max-w-full items-center gap-1 overflow-x-auto p-1 rounded-xl">
+        {/* Below xl the six tabs get their own row; the auto margins centre them without clipping */}
+        <nav className="glass-control order-last flex w-full max-w-full items-center gap-1 overflow-x-auto p-1 rounded-xl xl:order-none xl:w-auto [&>:first-child]:ml-auto [&>:last-child]:mr-auto">
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const isCurrent = activeTab === tab.id;
@@ -77,7 +79,7 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
         </nav>
 
         {/* Season badge & STOP — the tab bar stays centred regardless of what sits here */}
-        <div className="flex items-center gap-2.5 md:justify-self-end">
+        <div className="flex items-center gap-2.5 xl:justify-self-end">
           <div className="glass-control hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-body font-medium text-zinc-300">
             <Calendar size={ICON.sm} className="text-zinc-400" />
             <span>Season <span className="font-mono tabular-nums">{year}</span></span>
