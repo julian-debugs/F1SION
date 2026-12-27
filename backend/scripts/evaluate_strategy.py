@@ -43,6 +43,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.data.openf1 import CACHE_DIR  # noqa: E402
 from app.ml.strategy import (  # noqa: E402
     DRY_COMPOUNDS,
+    NEUTRAL_LOSS_RATIO,
     PASS_RANGE_S,
     PASS_RATE,
     CleanLaps,
@@ -216,10 +217,8 @@ def passes(model: RaceModel) -> tuple[list[float], list[bool]]:
     """
     cross = model.crossing
     pace = np.full(cross.shape, np.nan)
-    pit = np.zeros((cross.shape[0], cross.shape[1] + 1), dtype=bool)
+    pit = model.pit
     for i, car in enumerate(model.cars):
-        for lap in [s.lap for s in car.stops] + car.pit_passages:
-            pit[i, lap : lap + 2] = True
         if car.tyre_issue is None:
             for s in car.stints:
                 if s.compound in model.params:
@@ -385,12 +384,13 @@ def main() -> None:
         "races": len(rows), "supported": len(supported), "overall": overall,
         "overtaking": check_passes(chances),
         "neutral_loss_ratio_median": round(float(np.median(ratios)), 3) if ratios else None,
+        "neutral_loss_ratio_is_current": bool(ratios) and round(float(np.median(ratios)), 3) == NEUTRAL_LOSS_RATIO,
         "race_rows": rows,
     }
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
     path = ARTIFACT_DIR / f"strategy_eval_{year}.json"
     path.write_text(json.dumps(report, indent=1), encoding="utf-8")
-    print(json.dumps({k: report[k] for k in ("verdict", "races", "supported", "overall", "overtaking", "neutral_loss_ratio_median")}, indent=1))
+    print(json.dumps({k: report[k] for k in ("verdict", "races", "supported", "overall", "overtaking", "neutral_loss_ratio_median", "neutral_loss_ratio_is_current")}, indent=1))
     print(f"{path} written in {time.time() - begin:.0f} s")
 
 

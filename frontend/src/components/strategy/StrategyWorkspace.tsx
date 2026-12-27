@@ -14,7 +14,7 @@ import { BUTTON } from './shared';
 
 const LIMITS = [
   'Rivals do not react. Safety cars and incidents stay as they happened.',
-  'An unchanged car is never held up by a changed one.',
+  'An unchanged car can be held up by a changed one, but it never gets faster than in reality.',
   'Overtaking uses one average rate for all circuits.',
   'Tyre wear is linear, so long stints tend to look too good.',
   'Remaining tyre sets are not checked.',

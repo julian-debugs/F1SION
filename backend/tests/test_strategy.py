@@ -526,3 +526,268 @@ def test_stint_rows_starting_one_lap_early_follow_the_out_lap() -> None:
 def test_stops_and_tyre_rows_that_disagree_are_reported() -> None:
     assert "no matching pit stop" in (normalise_stints([raw(1, "SOFT", 1, 1, 0), raw(2, "MEDIUM", 2, 50, 0)], [], 50)[2] or "")
     assert "no matching tyre data" in (normalise_stints([raw(1, "SOFT", 1, 50, 0)], [30], 50)[2] or "")
+
+
+# --- Regression tests of the review round ------------------------------------
+
+
+def lap_row(out: dict[str, Any], number: int) -> list[dict[str, Any]]:
+    return next(d for d in out["drivers"] if d["driver_number"] == number)["laps"]
+
+
+def simulated(model: strategy.RaceModel, changes: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> np.ndarray:
+    """Crossing times of every draw ``[draw, car, lap]``."""
+    seen: dict[str, np.ndarray] = {}
+    drive = strategy._run
+
+    def spy(model: Any, plans: Any, cross: np.ndarray, *rest: Any) -> None:
+        drive(model, plans, cross, *rest)
+        seen["cross"] = cross.copy()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(strategy, "_run", spy)
+        simulate_strategy(model, changes)
+    return seen["cross"]
+
+
+def safety_car_race() -> strategy.RaceModel:
+    race = standard_race()
+    add_safety_car(race, 36, 40)
+    race.classify()
+    return race.model()
+
+
+def test_extra_stop_behind_safety_car_does_not_beat_cars_that_stay_out() -> None:
+    model = safety_car_race()
+    for lap in (37, 38, 39):
+        for number in (2, 4, 6):  # one-stop cars that stay out during the period
+            edit = real(model, number)
+            edit["stops"] = sorted([*edit["stops"], {"lap": lap, "compound": "MEDIUM"}], key=lambda s: s["lap"])
+            row = result(simulate_strategy(model, [edit]), number)
+            assert row["position_p10"] >= row["real_position"], (number, lap)
+
+
+def test_safety_car_lap_time_comes_from_cars_at_the_same_place() -> None:
+    starts, seconds = np.array([0.0, 2.0, 60.0]), np.array([160.0, 164.0, 100.0])
+    assert strategy._lap_at(np.array([1.0]), starts, seconds)[0] == pytest.approx(162.0)
+    assert np.isnan(strategy._lap_at(np.array([200.0]), starts, seconds)[0])
+
+
+def test_pit_stop_of_a_car_with_bad_tyre_data_is_still_known() -> None:
+    race = standard_race()
+    for row in race.stints:  # tyre rows of car 3 no longer fit its stops
+        if row["driver_number"] == 3 and row["stint_number"] == 2:
+            row["lap_start"] = 5
+    race.classify()
+    model = race.model()
+    i = next(i for i, c in enumerate(model.cars) if c.number == 3)
+    assert model.cars[i].tyre_issue and 14 not in [s.lap for s in model.cars[i].stops]
+    assert model.pit[i, 14] and model.pit[i, 15] and model.pit[i, 34]
+
+
+def test_pit_row_with_a_wrong_lap_number_follows_its_time_stamp() -> None:
+    race = standard_race()
+    race.classify()
+    before = race.model()
+    out_lap = next(l for l in race.laps if l["driver_number"] == 2 and l["is_pit_out_lap"])
+    row = next(p for p in race.pit if p["driver_number"] == 2)
+    right = row["lap_number"]
+    exit_time = datetime.fromisoformat(out_lap["date_start"]) + timedelta(seconds=20)
+    row.update(lap_number=30, date=exit_time.isoformat())
+    model = race.model()
+    i = next(i for i, c in enumerate(model.cars) if c.number == 2)
+    assert model.cars[i].pit_laps == [right]
+    assert np.array_equal(model.pit, before.pit)
+
+
+def test_car_in_trouble_under_vsc_does_not_hold_anyone_up() -> None:
+    def build(crawl: float) -> strategy.RaceModel:
+        race = standard_race()
+        rows = {(l["driver_number"], l["lap_number"]): l for l in race.laps}
+        starts = {n: datetime.fromisoformat(rows[n, 41]["date_start"]).timestamp() - START.timestamp() for n in race.finish}
+        begin = min(starts.values()) + 40
+        for n, start in starts.items():
+            # Three tenths of the time inside the 60 s period are lost.
+            normal_end = start + rows[n, 41]["lap_duration"]
+            lost = 0.3 * (min(normal_end + 20, begin + 60) - max(start, begin)) + (crawl if n == 5 else 0.0)
+            rows[n, 41]["lap_duration"] += lost
+            for lap in range(42, LAPS + 1):
+                rows[n, lap]["date_start"] = (datetime.fromisoformat(rows[n, lap]["date_start"]) + timedelta(seconds=lost)).isoformat()
+            race.finish[n] = (LAPS, race.finish[n][1] + lost)
+        race.message(begin, "VSC DEPLOYED")
+        race.message(begin + 60 - strategy.VSC_ENDING_DELAY_S, "VSC ENDING")
+        race.classify()
+        return race.model()
+
+    normal, crawling = build(0.0), build(30.0)
+    i = next(i for i, c in enumerate(crawling.cars) if c.number == 5)
+    assert crawling.neutral[i, 41]
+    assert crawling.trouble[i, 41]
+    # The slowdown of the period itself is not trouble (out-laps are passable anyway).
+    assert not (normal.trouble[:, 41] & ~normal.pit[:, 41]).any()
+
+
+def test_stops_are_matched_in_order_to_the_nearest_lap() -> None:
+    match = strategy._match_stops
+    assert match([10, 15, 31], [15, 31]) == [None, 0, 1]
+    assert match([10, 15, 32], [15, 31]) == [None, 0, 1]
+    assert match([10, 16, 31], [15, 31]) == [None, 0, 1]
+    assert match([10, 16, 32], [15, 31]) == [None, 0, 1]
+    assert match([17], [15, 31]) == [0]
+    assert match([15 + strategy.MATCH_MAX_LAPS + 1], [15]) == [None]
+    assert match([14, 31, 40], [15, 31]) == [0, 1, None]
+
+
+def test_order_of_changes_does_not_matter(dry: strategy.RaceModel) -> None:
+    edits = [change(3, "MEDIUM", (20, "HARD"), (38, "MEDIUM")), change(1, "MEDIUM", (24, "HARD")), change(6, "MEDIUM", (25, "HARD"))]
+    first, second = simulate_strategy(dry, edits), simulate_strategy(dry, edits[::-1])
+    assert first["result"] == second["result"] and first["drivers"] == second["drivers"]
+    assert sorted(map(str, first["warnings"])) == sorted(map(str, second["warnings"]))
+
+
+def test_random_numbers_of_a_driver_do_not_depend_on_other_edits(dry: strategy.RaceModel) -> None:
+    alone = strategy._plan(dry, change(1, "MEDIUM", (24, "HARD")), [])
+    a = strategy._deltas(dry, alone)
+    strategy._deltas(dry, strategy._plan(dry, change(3, "MEDIUM", (20, "HARD")), []))
+    b = strategy._deltas(dry, strategy._plan(dry, change(1, "MEDIUM", (24, "HARD")), []))
+    assert all(np.array_equal(x, y) for x, y in zip(a, b))
+
+
+def penalty_model() -> strategy.RaceModel:
+    race = standard_race()
+    race.car(40, 0.05, [("MEDIUM", 12), ("HARD", 30), ("MEDIUM", LAPS)], extra={31: 5.0}, grid=-1)
+    race.message(2000, "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 40 (D40) - TRACK LIMITS")
+    served = next(datetime.fromisoformat(l["date_start"]) for l in race.laps if l["driver_number"] == 40 and l["lap_number"] == 34)
+    race.message(served.timestamp() - START.timestamp(), "FIA STEWARDS: PENALTY SERVED - 5 SECOND TIME PENALTY FOR CAR 40 (D40) - TRACK LIMITS")
+    race.classify()
+    return race.model()
+
+
+def test_served_penalty_survives_every_strategy() -> None:
+    model = penalty_model()
+    car = next(c for c in model.cars if c.number == 40)
+    assert [s.penalty_s for s in car.stops] == [0.0, 5.0]
+    without = [strategy.Stop(s.lap, s.status, s.loss_in, s.loss_out - s.penalty_s) for s in car.stops]
+    for stops in ([(12, "HARD")], [(26, "HARD")], [(12, "HARD"), (32, "MEDIUM")], [(12, "HARD"), (43, "MEDIUM")], [(20, "HARD"), (30, "MEDIUM")]):
+        totals = []
+        for kept in (car.stops, without):
+            car.stops, original = kept, car.stops
+            plan = strategy._plan(model, change(40, "MEDIUM", *stops), [])
+            fixed, green, _ = strategy._deltas(model, plan)
+            totals.append(fixed[0].sum() + green[0].sum() + plan.owed)
+            car.stops = original
+        # With and without the penalty in reality: a kept or moved one cancels
+        # out, a removed stop must not refund it. Both mean no difference.
+        assert totals[0] == pytest.approx(totals[1], abs=1e-6), stops
+    keys = {a["key"] for a in model.to_dict()["assumptions"]}
+    assert {"served_penalties", "repairs", "moved_stops"} <= keys
+
+
+def test_no_edit_keeps_the_real_flag_when_a_lapped_car_has_a_quick_last_lap() -> None:
+    race = standard_race()
+    race.car(61, 1.9, [("MEDIUM", 22), ("HARD", LAPS)], laps=LAPS - 1)
+    last = next(l for l in race.laps if l["driver_number"] == 61 and l["lap_number"] == LAPS - 1)
+    begin = datetime.fromisoformat(last["date_start"]).timestamp() - START.timestamp()
+    winner = min(t for n, (laps, t) in race.finish.items() if laps == LAPS)
+    # Repeating this very short lap would complete the distance before the winner.
+    last["lap_duration"] = (winner - begin) / 2 - 1
+    race.finish[61] = (LAPS - 1, begin + last["lap_duration"])
+    race.classify()
+    model = race.model()
+    assert model.supported, model.reason
+    out = simulate_strategy(model, [])
+    assert out["warnings"] == []
+    counts = np.array([c.laps for c in model.cars])
+    everyone = np.ones(len(counts), dtype=bool)
+    assert strategy._finish(model.crossing, counts, everyone, LAPS, everyone, None)[2] == pytest.approx(winner, abs=0.01)
+    edited = simulate_strategy(model, [change(2, "MEDIUM", (20, "HARD"))])
+    assert not any(w["code"] == "estimated_lap" for w in edited["warnings"])
+
+
+def test_car_catching_the_queue_is_not_faster_than_catch_up_pace(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = safety_car_race()
+    edit = real(model, 9)
+    edit["stops"] = sorted([*edit["stops"], {"lap": 36, "compound": "HARD"}], key=lambda s: s["lap"])
+    i = next(i for i, c in enumerate(model.cars) if c.number == 9)
+    lap_time = np.diff(model.crossing, axis=1, prepend=np.nan)
+    limit = strategy._catch_up_laps(model, lap_time)[i]
+    assert limit > np.nanmedian(lap_time[i, 2:35])
+    laps = np.diff(simulated(model, [edit], monkeypatch)[:, i], axis=1)[:, 37:40]
+    assert laps.min() >= min(limit, lap_time[i, 38:41].min()) - 1e-6
+
+
+def track_position(rate: float, monkeypatch: pytest.MonkeyPatch) -> tuple[strategy.RaceModel, dict[str, Any], np.ndarray]:
+    """Car 51 undercuts car 50, which is equally quick and stays on its real strategy."""
+    monkeypatch.setattr(strategy, "PASS_RATE", ((0.0, rate), (10.0, rate)))
+    monkeypatch.setattr(strategy, "_real_passes", lambda real, pit, n: np.zeros((n + 1, len(real), len(real)), dtype=bool))
+    race = standard_race()
+    race.car(50, -3.0, [("MEDIUM", 24), ("HARD", LAPS)], grid=0.0, noise=0.0)
+    race.car(51, -3.0, [("MEDIUM", 24), ("HARD", LAPS)], grid=1.5, noise=0.0)
+    race.classify()
+    model = race.model()
+    edit = [change(51, "MEDIUM", (20, "HARD"))]
+    return model, simulate_strategy(model, edit), simulated(model, edit, monkeypatch)
+
+
+def test_unedited_car_has_to_pass_an_edited_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    model, held, cross = track_position(0.0, monkeypatch)
+    index = {c.number: i for i, c in enumerate(model.cars)}
+    assert result(held, 51)["real_position"] == 2 and result(held, 51)["new_position"] == 1
+    assert result(held, 50)["edited"] is False and result(held, 50)["race_time_change_s"] is None
+    behind = cross[:, index[50], 26:] - cross[:, index[51], 26:]
+    assert behind.min() >= min(strategy.FOLLOWING_GAP_S, 1.0) - 1e-6
+    # Nobody else is near: their real times stay exactly as they were.
+    for number, i in index.items():
+        if number not in (50, 51):
+            assert np.array_equal(cross[:, i], np.broadcast_to(model.crossing[i], cross[:, i].shape), equal_nan=True)
+    assert np.nanmin(cross[:, index[50]] - model.crossing[index[50]]) >= 0
+
+
+def test_unedited_car_loses_no_time_when_it_can_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    model, _, cross = track_position(1.0, monkeypatch)
+    i = next(i for i, c in enumerate(model.cars) if c.number == 50)
+    assert np.array_equal(cross[:, i], np.broadcast_to(model.crossing[i], cross[:, i].shape))
+
+
+def test_nominal_run_lies_inside_its_own_range(dry: strategy.RaceModel) -> None:
+    checked = 0
+    for number in range(1, 11):
+        for shift in (-3, 2, 4):
+            edit = real(dry, number)
+            edit["stops"][0]["lap"] += shift
+            try:
+                row = result(simulate_strategy(dry, [edit]), number)
+            except StrategyError:
+                continue
+            assert row["race_time_change_p10"] <= row["race_time_change_s"] <= row["race_time_change_p90"]
+            assert row["position_p10"] <= row["new_position"] <= row["position_p90"]
+            checked += 1
+    assert checked > 20
+
+
+def test_nominal_run_is_one_consistent_draw(dry: strategy.RaceModel, monkeypatch: pytest.MonkeyPatch) -> None:
+    edit = [change(1, "MEDIUM", (24, "HARD")), change(3, "MEDIUM", (20, "HARD"), (38, "MEDIUM"))]
+    cross, out = simulated(dry, edit, monkeypatch), simulate_strategy(dry, edit)
+    finish = {r["driver_number"]: r["gap_to_winner_s"] for r in out["result"]}
+    gaps = cross[:, :, LAPS] - np.nanmin(cross[:, :, LAPS], axis=1, keepdims=True)
+    shown = np.array([lap_row(out, c.number)[-1]["gap_to_leader_s"] for c in dry.cars])
+    assert (np.abs(gaps - shown).max(axis=1) < 1e-3).any()
+    assert all(finish[c.number] == pytest.approx(g, abs=2e-3) for c, g in zip(dry.cars, shown))
+
+
+def test_nobody_gets_ahead_of_the_safety_car_on_pit_laps(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = safety_car_race()
+    leader = np.nanmin(model.crossing, axis=0)
+    i = next(i for i, c in enumerate(model.cars) if c.number == 1)
+    # Without its stop on lap 32 the car leads by far. It then stops in the queue.
+    cross = simulated(model, [change(1, "MEDIUM", (12, "HARD"), (37, "MEDIUM"))], monkeypatch)
+    assert (cross[:, i, 37:41] >= leader[37:41] - 1e-6).all()
+
+
+def test_joining_the_queue_does_not_restore_a_large_old_gap() -> None:
+    # Car 1 is 5 s behind car 0, in reality it was 90 s behind.
+    previous, now = np.array([[0.0, 4.0]]), np.array([[150.0, 240.0]])
+    joined = strategy._join_queue(
+        np.array([155.0]), np.array([1]), 1, previous, now, np.zeros((2, 3), dtype=bool), np.array([[90.0, 0.0]]), np.array([0.0, 150.0]),
+    )
+    assert joined[0] == pytest.approx(155.0)
