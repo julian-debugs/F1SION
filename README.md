@@ -26,35 +26,42 @@ An F1 analytics, prediction and simulation platform built on [OpenF1](https://op
 ## 🏁 Showcase
 
 ### Qualifying
-![Qualifying tab with the circuit map and the fastest-lap list](docs/screenshots/qualifying.jpg)
+![Qualifying tab: Leclerc's paused lap on the Monza map next to the fastest-lap list](docs/screenshots/qualifying.jpg)
 
 ### Compare
-![Compare tab with a paused ghost-car replay and telemetry traces](docs/screenshots/compare.jpg)
+![Compare tab: Piastri against Russell at Suzuka, paused ghost-car replay and telemetry traces](docs/screenshots/compare.jpg)
 
 ### Review
-![Review tab with predicted order against official result for one race](docs/screenshots/review.jpg)
+![Review tab: predicted order against the official result at Yas Marina](docs/screenshots/review.jpg)
+
+Yas Marina is one of the better predicted races: the winner and five other places were exactly right (order match 0.90, season average 0.83). The tab lists every race, including the misses.
+
+### Strategy
+![Strategy tab: hypothetical Hungaroring race with one Hamilton pit stop removed](docs/screenshots/strategy.jpg)
+
+A hypothetical scenario, not a result: Hamilton at the Hungaroring with two stops instead of three. The model moves him from P5 to P3, with a likely range of P2 to P4.
 
 ### Predictions
-![Predictions tab with the simulated podium and probabilities](docs/screenshots/predictions.jpg)
+![Predictions tab: simulated podium and probabilities for Singapore](docs/screenshots/predictions.jpg)
 
 <details>
 <summary>📦 More screenshots</summary>
 
 **Circuit close-up** — sector colours, live sector timing and the pinnable driver card:
 
-![Circuit map with pinned driver card](docs/screenshots/circuit-closeup.jpg)
+![Spa-Francorchamps map with Lawson's pinned driver card](docs/screenshots/circuit-closeup.jpg)
 
 **How this prediction came about** — the seven-step pipeline from raw data to output:
 
-![Prediction pipeline view](docs/screenshots/pipeline.jpg)
+![Prediction pipeline view for Zandvoort](docs/screenshots/pipeline.jpg)
 
 **Score composition** — how the baseline pace index was built, feature by feature:
 
-![Score composition for a driver](docs/screenshots/score-composition.jpg)
+![Score composition for Alonso in Austin](docs/screenshots/score-composition.jpg)
 
 **Simulated finish distribution** — percentile ranges and DNF share per driver:
 
-![Simulated finish distribution](docs/screenshots/finish-distribution.jpg)
+![Simulated finish distribution for Ocon in Melbourne](docs/screenshots/finish-distribution.jpg)
 
 </details>
 
