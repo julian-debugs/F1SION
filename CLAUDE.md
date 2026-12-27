@@ -66,7 +66,7 @@ Running servers: `./run_dev.sh` (backend :8000, frontend :5173). It records its 
 
 - Python: type hints, `from __future__ import annotations` in ml modules, Google-style docstrings, module docstring per file, async OpenF1 access through `OpenF1Client` only (never raw httpx in routes).
 - API contract = `backend/app/models/schemas.py` + `frontend/src/types/f1.ts` + `frontend/src/services/api.ts`. **They change together, in the same change set.**
-- Frontend: function components + `memo`, Tailwind utility classes, existing dark "glass" motorsport look (`f1.*` colours, Titillium/Formula1 fonts). No new UI libraries without asking.
+- Frontend: function components + `memo`, Tailwind utility classes, existing dark "glass" motorsport look (`f1.*` colours, Anybody Expanded Black for the wordmark (italic) and driver acronyms (upright)). No new UI libraries without asking.
 - Commits: Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`), feature branches → PR into `main`.
 
 ## Data integrity (non-negotiable)

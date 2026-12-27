@@ -251,7 +251,7 @@ f1sion/
 ├── frontend/
 │   ├── public/
 │   │   ├── logo.svg         # App logo and favicon
-│   │   └── fonts/           # Titillium Web substitute + optional Formula 1 fonts
+│   │   └── fonts/           # Anybody (wordmark, acronyms) + optional Formula 1 font
 │   ├── src/
 │   │   ├── components/      # CircuitMap, ComparePanel, ReviewPanel, Leaderboard, PredictionsPanel, Header, …
 │   │   ├── services/        # Typed API clients
@@ -290,19 +290,14 @@ f1sion/
 
 ## 🎨 Fonts
 
-The app ships with the bundled open substitute **Titillium Web** (SIL Open Font License, the classic F1 web font) — no setup required. The woff2 files live in `frontend/public/fonts/` together with the license (`LICENSE-TitilliumWeb.txt`).
+The wordmark and the driver acronyms use **[Anybody](https://github.com/Etcetera-Type-Co/Anybody)** Expanded Black (SIL Open Font License), italic in the wordmark and upright for acronyms. Subset woff2 files live in `frontend/public/fonts/` together with the license (`LICENSE-Anybody.txt`), so no setup is required.
 
-**Optional:** To use the authentic Formula 1 typeface for driver acronyms, drop the font files into `frontend/public/fonts/` (they take priority over Titillium automatically):
-
-- `Formula1-Regular.ttf`
-- `Formula1-Bold.ttf` (also used for the display/bold and wide cuts)
-- `Formula1-Wide.ttf`
-- `Formula1-Black.ttf`
+**Optional:** To use the authentic Formula 1 typeface for driver acronyms, drop `Formula1-Bold.ttf` into `frontend/public/fonts/`. It takes priority automatically.
 
 **Important:** The Formula 1 typeface is **proprietary** and not openly licensed.
 
 - For **personal, non-commercial use**: Place the files locally; they are **excluded from version control** via `.gitignore`.
-- For **public repositories / commercial use**: Keep the Titillium substitution or use another open-source alternative.
+- For **public repositories / commercial use**: Keep Anybody or use another open-source alternative.
 
 ---
 

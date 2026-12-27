@@ -1,6 +1,6 @@
 import React, { memo } from 'react';
 import { Radio, Calendar, Watch, Activity, Power, Lock, GitCompareArrows, History, Route } from 'lucide-react';
-import { ICON, T_CAPTION } from './detailStyles';
+import { ICON } from './detailStyles';
 
 interface HeaderProps {
   year: number;
@@ -33,13 +33,13 @@ export const Header: React.FC<HeaderProps> = memo(function Header({
       <div className="flex flex-wrap items-center justify-between gap-4 xl:grid xl:grid-cols-[1fr_auto_1fr]">
         {/* Brand: F1SION */}
         <div className="flex items-center gap-3 xl:justify-self-start">
-          <img src="/logo.svg" alt="" className="h-9 w-9" />
+          <img src="/logo.svg" alt="" className="h-10 w-10" />
           <div>
-            <h1 className="text-xl font-f1-black tracking-wide uppercase flex items-center leading-none">
+            <h1 className="font-wordmark text-[22px] leading-[17px] flex items-center">
               <span className="text-f1-red">F1</span>
               <span className="text-white">SION</span>
             </h1>
-            <p className={`${T_CAPTION} mt-1`}>
+            <p className="mt-[3px] text-[11px] leading-[12px] text-zinc-400 whitespace-nowrap">
               Beyond the race, <span className="text-zinc-200">into the data</span>
             </p>
           </div>

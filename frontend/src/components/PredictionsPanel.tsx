@@ -419,7 +419,7 @@ const PodiumStep: React.FC<{
         <div className="relative text-center max-w-full">
           <div
             className={`text-white leading-tight ${featured ? 'text-heading' : 'text-body'}`}
-            style={{ fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif' }}
+            style={{ fontFamily: 'Formula1-Display-Bold, sans-serif' }}
           >
             {driver.name_acronym}
           </div>
@@ -767,7 +767,7 @@ const DriverDetail: React.FC<{
               <div className="flex items-center gap-2">
                 <span
                   className="text-2xl text-white leading-none"
-                  style={{ fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif' }}
+                  style={{ fontFamily: 'Formula1-Display-Bold, sans-serif' }}
                 >
                   {driver.name_acronym}
                 </span>
@@ -969,8 +969,8 @@ const PredictedRow: React.FC<{
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-2 min-w-0">
             <span
-              className="shrink-0 text-lg text-white"
-              style={{ fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif' }}
+              className="shrink-0 text-heading text-white"
+              style={{ fontFamily: 'Formula1-Display-Bold, sans-serif' }}
             >
               {driver.name_acronym}
             </span>

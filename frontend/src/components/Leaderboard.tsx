@@ -126,7 +126,7 @@ export const Leaderboard: React.FC<LeaderboardProps> = memo(function Leaderboard
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline gap-2 min-w-0">
                     {/* Acronym in Display Bold */}
-                    <span className="shrink-0 text-body text-white" style={{ fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif' }}>
+                    <span className="shrink-0 text-body text-white" style={{ fontFamily: 'Formula1-Display-Bold, sans-serif' }}>
                       {driver.name_acronym}
                     </span>
                     {/* Full Name */}
