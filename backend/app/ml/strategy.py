@@ -14,7 +14,9 @@ Conventions:
 * A stop "on lap N" means lap N is the in-lap. The new tyres are used from lap
   N + 1, which is the out-lap. Valid stop laps are 1 to (driver's laps - 1).
 * Tyre age on a lap is the number of laps the set had completed before it.
-* Only cars listed in ``changes`` ever move. Rivals do not react.
+* Rivals keep their strategy, but a car that would have to drive through a
+  shifted car needs a pass like everybody else and loses time until it has one.
+  A car that never meets a shifted car keeps its real times exactly.
 
 Entry points: :func:`analyse_race` (slow part, cache its result) and
 :func:`simulate_strategy`. Invalid requests raise :class:`StrategyError`.
@@ -71,17 +73,27 @@ PASS_RATE = (
     (0.59, 0.193), (0.96, 0.329), (1.45, 0.605), (2.31, 0.796),
 )
 PASS_RANGE_S = 1.2
-PASS_LEVEL = 0.5  # nominal run: passed once the accumulated chance gets here
+PASS_LEVEL = 0.5  # draw 0 (median parameters): passed once the accumulated chance gets here
 FOLLOWING_GAP_S = 0.8  # cached 2026 data, circuit medians 0.66-0.92 s
 SC_QUEUE_GAP_S = 0.5  # three measured restarts: 0.38, 0.45, 0.53 s
 QUEUE_FORMED_GAP_S = 3.0  # median gap below this: the SC queue has formed
 REAL_PASS_WINDOW = 5  # laps around a real on-track pass in which it may also happen
 RIVAL_TROUBLE_S = 2.5  # rival this much slower than its own pace: no defence
+# The same on a VSC lap, after removing the slowdown of the period. Normal laps
+# in the 2026 data stay below 6 s, the one car in trouble had 27 s.
+VSC_TROUBLE_S = 10.0
+# Lap time of a car catching the SC queue, relative to its median green lap.
+# Median of 24 laps in 5 dry 2026 races that ended more than 5 s short of it.
+SC_CATCH_UP = 1.09
+SC_REFERENCE_RANGE_S = 30.0  # an SC lap is copied only from cars crossing the line this close in time
+MATCH_MAX_LAPS = 10  # a stop moved further than this is a new stop, stated assumption
 MIN_NEUTRAL_STOPS = 3
 MIN_GREEN_STOPS = 3
 NORMAL_STOP_S = 8.0  # longer stationary time: repair or served penalty
 NORMAL_LOSS_BAND_S = 10.0  # losses further from the median are not normal stops
-NEUTRAL_LOSS_RATIO = 0.58  # fallback: SC/VSC loss as a share of the green loss
+# Fallback: SC/VSC loss as a share of the green loss. Median of the 11 supported
+# 2026 races that measure it (0.41 to 0.87), checked by evaluate_strategy.py.
+NEUTRAL_LOSS_RATIO = 0.591
 VSC_ENDING_DELAY_S = 12.0  # "VSC ENDING" comes 10-15 s before green
 TIMING_NOISE_S = 0.4  # OpenF1 lap start noise; ties inside it follow the result
 CLOCK_JUMP_S = 2.0  # larger disagreement: one lap start time is wrong
@@ -114,6 +126,7 @@ class Stop:
     status: str  # "green", "neutral" (SC/VSC) or "mixed"
     loss_in: Optional[float] = None
     loss_out: Optional[float] = None
+    penalty_s: float = 0.0  # time penalty served here, part of the loss
 
 
 @dataclass
@@ -148,6 +161,7 @@ class Car:
     stints: list[Stint] = field(default_factory=list)
     stops: list[Stop] = field(default_factory=list)
     pit_passages: list[int] = field(default_factory=list)
+    pit_laps: list[int] = field(default_factory=list)  # every in-lap, also when tyre data are unusable
     tyre_issue: Optional[str] = None
     offset: float = 0.0  # official minus clock (time penalties)
     offset_source: Optional[str] = None
@@ -177,6 +191,7 @@ class RaceModel:
     params: dict[str, tuple[np.ndarray, np.ndarray]]  # compound -> offset, degradation draws
     pace: np.ndarray  # [draw, car] driver level, nan = not fitted
     trouble: np.ndarray  # [car, lap] bool
+    pit: np.ndarray  # [car, lap] bool, real in-laps and out-laps
     pit_loss: dict[str, Any]
     pit_samples: dict[str, np.ndarray]
     clean: "CleanLaps"  # laps used for the fit
@@ -326,14 +341,65 @@ def _penalty_seconds(race_control: list[dict[str, Any]], number: int) -> tuple[f
     return max(due, 0.0), post_race
 
 
+def _pit_visits(
+    pit: list[dict[str, Any]], by_lap: dict[int, dict[int, dict[str, Any]]], laps: dict[int, int]
+) -> dict[tuple[int, int], dict[str, Any]]:
+    """Pit rows by (driver, in-lap).
+
+    The lap number of a pit row can be wrong (Melbourne 2026 has whole blocks on
+    laps 18 and 46) while its time stamp, the pit exit, is right. A row whose
+    next lap is not an out-lap is moved to the out-lap its time stamp falls into
+    and dropped when there is none. Without a time stamp it is kept as it is.
+    """
+    out: dict[tuple[int, int], dict[str, Any]] = {}
+    moved: list[tuple[tuple[int, int], dict[str, Any]]] = []
+    for row in pit:
+        number, lap = row.get("driver_number"), row.get("lap_number")
+        if number not in laps or lap is None:
+            continue
+        own, when = by_lap.get(number, {}), _time(row.get("date"))
+        if own.get(lap + 1, {}).get("is_pit_out_lap") or lap >= laps[number] or when is None:
+            out[number, int(lap)] = row
+            continue
+        begun = [n for n, l in own.items() if (t := _time(l.get("date_start"))) is not None and t <= when]
+        if begun and own[max(begun)].get("is_pit_out_lap"):
+            moved.append(((number, max(begun) - 1), row))
+    for key, row in moved:
+        out.setdefault(key, row)
+    return out
+
+
+def _served_penalties(cars: list[Car], crossing: np.ndarray, race_control: list[dict[str, Any]], t0: float) -> None:
+    """Notes on each stop the time penalties served there.
+
+    Race control reports a served penalty a few laps later, so it belongs to the
+    last pit visit before the message.
+    """
+    for m in race_control:
+        hit = re.search(r"PENALTY SERVED.*?(\d+) SECOND TIME PENALTY FOR CAR (\d+)\b", (m.get("message") or "").upper())
+        when = _time(m.get("date"))
+        if not hit or when is None:
+            continue
+        for i, car in enumerate(cars):
+            if car.number != int(hit.group(2)):
+                continue
+            before = [l for l in car.pit_laps if l < crossing.shape[1] and crossing[i, l] < when - t0]
+            for stop in car.stops:
+                if before and stop.lap == max(before):
+                    stop.penalty_s += float(hit.group(1))
+
+
 def _finish(
-    cross: np.ndarray, laps: np.ndarray, running: np.ndarray, race_laps: int, moved: np.ndarray, real_flag: Optional[float]
+    cross: np.ndarray, laps: np.ndarray, running: np.ndarray, race_laps: int, moved: np.ndarray, real_flag: Optional[float],
+    adjust: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, np.ndarray, float, np.ndarray]:
     """Applies the chequered flag to one set of crossing times ``[car, lap]``.
 
     The flag falls when the first car completes the distance; every other car
     stops at its next crossing. Laps that were never driven repeat the car's
-    own last lap time and are reported as estimated.
+    own last lap time and are reported as estimated. Such a lap never decides
+    when the flag falls. ``adjust`` is the known difference between the official
+    lap count and the clock.
 
     Returns:
         Completed laps, finish time per car, flag time, estimated-lap mask.
@@ -345,11 +411,11 @@ def _finish(
             last = cross[c, laps[c]] - cross[c, laps[c] - 1]
             extra = np.arange(1, race_laps - laps[c] + 1)
             cross[c, laps[c] + 1 : race_laps + 1] = cross[c, laps[c]] + extra * last
-    flag = float(np.nanmin(np.where(running, cross[:, race_laps], np.nan)))
+    flag = float(np.nanmin(np.where(running & (laps == race_laps), cross[:, race_laps], np.nan)))
     for c in np.flatnonzero(running):
         if real_flag is not None and not moved[c] and abs(flag - real_flag) < 1e-9:
             continue
-        done[c] = 1 + int(np.sum(cross[c, 1:race_laps] < flag))
+        done[c] = min(1 + int(np.sum(cross[c, 1:race_laps] < flag)) + (0 if adjust is None else int(adjust[c])), race_laps)
         estimated[c] = done[c] > laps[c]
     return done, cross[np.arange(len(laps)), done], flag, estimated
 
@@ -451,7 +517,7 @@ def _collect_clean_laps(cars: list[Car], durations: np.ndarray, neutral: np.ndar
     for i, car in enumerate(cars):
         if car.tyre_issue is not None or car.laps < 1:
             continue
-        pit = {l for s in car.stops for l in (s.lap, s.lap + 1)} | {l for p in car.pit_passages for l in (p, p + 1)}
+        pit = {l for p in car.pit_laps for l in (p, p + 1)}
         cand = [
             (n, s, stint_id + k)
             for k, s in enumerate(car.stints)
@@ -572,7 +638,7 @@ def _tyre(params: dict[str, tuple[np.ndarray, np.ndarray]], compound: str, age: 
 
 def _measure_pit_loss(
     cars: list[Car], crossing: np.ndarray, neutral: np.ndarray, windows: list[Window],
-    params: dict[str, Any], pace: np.ndarray, trend: float, visits: dict[tuple[int, int], dict[str, Any]],
+    params: dict[str, Any], pace: np.ndarray, trend: float, visits: dict[tuple[int, int], dict[str, Any]], pit: np.ndarray,
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     """Race time lost per stop: in-lap plus out-lap minus what they would have been.
 
@@ -587,10 +653,7 @@ def _measure_pit_loss(
     loss is the race median plus its pit-lane time against the median one.
     """
     lap_time = np.diff(crossing, axis=1, prepend=np.nan)
-    pit = np.zeros(crossing.shape, dtype=bool)
-    for i, car in enumerate(cars):
-        for lap in [s.lap for s in car.stops] + car.pit_passages:
-            pit[i, lap : lap + 2] = True
+    pit = pit[:, : crossing.shape[1]]
     clean = np.full(crossing.shape, np.nan)  # modelled green lap time
     for i, car in enumerate(cars):
         if car.tyre_issue is None:
@@ -619,7 +682,7 @@ def _measure_pit_loss(
 
     def normal(car: Car, stop: Stop) -> bool:
         still = _num(visits.get((car.number, stop.lap), {}).get("stop_duration"))
-        return stop.lap >= FIRST_FIT_LAP and (still is None or still <= NORMAL_STOP_S) and (car.running or stop.lap + 3 <= car.laps)
+        return not stop.penalty_s and stop.lap >= FIRST_FIT_LAP and (still is None or still <= NORMAL_STOP_S) and (car.running or stop.lap + 3 <= car.laps)
 
     for i, car in enumerate(cars):
         for stop in car.stops:
@@ -686,7 +749,7 @@ def _measure_pit_loss(
         base = "neutral" if stop.status == "neutral" else "green"
         own = _num(visits.get((number, stop.lap), {}).get("pit_duration"))
         if base in arrays:
-            total = float(np.median(arrays[base])) + (own - float(np.median(lane)) if own is not None else 0.0)
+            total = float(np.median(arrays[base])) + (own - float(np.median(lane)) if own is not None else stop.penalty_s)
             stop.loss_in, stop.loss_out = total * share, total * (1 - share)
         else:
             stop.loss_in = stop.loss_out = None
@@ -714,11 +777,15 @@ def _assumptions(pit_loss: dict[str, Any], sprint: bool, circuit: Optional[str])
     sets = SET_ALLOCATION["sprint" if sprint else "standard"]
     rows = [
         ("rivals", "Rivals do not react. Safety cars and incidents stay as they happened.", None, "simplification"),
-        ("rivals_not_held_up", "An unchanged car is never held up by a changed one. This works against changed cars that rely on track position.", None, "simplification"),
+        ("rivals_held_up", "An unchanged car that meets a changed car it was not behind in reality needs the same chance to pass and loses time until then. It never becomes faster than in reality, except that it closes up again behind a safety car.", None, "simplification"),
         ("overtaking", f"A car that was not passed in reality can be passed with a chance per lap that grows with the pace advantage: {_percent(0.0)} at equal pace, {_percent(0.5)} at 0.5 s/lap, {_percent(1.0)} at 1.0 s/lap. This is one average over the supported 2026 dry races, not specific to this circuit, and it was measured on the same races that are simulated here.", None, "measured"),
         ("following_gap", "Gap kept behind a car that cannot be passed (s).", FOLLOWING_GAP_S, "cached 2026 races, circuit medians 0.66-0.92 s"),
         ("sc_queue_gap", "Gap to the car ahead in the safety-car queue (s).", SC_QUEUE_GAP_S, "3 measured restarts"),
         ("vsc", "Gaps under a virtual safety car are kept. This is approximate.", None, "simplification"),
+        ("sc_catch_up", "Lap time of a car catching the safety-car queue, as a multiple of its own median green lap.", SC_CATCH_UP, "24 laps in 5 dry 2026 races"),
+        ("served_penalties", "A time penalty served at a stop is still served when that stop is removed: at the next stop, or added to the finish time.", None, "rule"),
+        ("repairs", "A removed stop gives back all the time it cost, including repairs or a slow tyre change. Damage that would have stayed on the car is not modelled.", None, "simplification"),
+        ("moved_stops", "A stop moved by up to this many laps keeps its own delay and its set of tyres if the compound is the same. A stop moved further counts as a new, normal stop on new tyres.", MATCH_MAX_LAPS, "stated assumption"),
         ("degradation", "Degradation is linear. A sudden drop-off is not modelled, so long stints tend to look too good.", None, "simplification"),
         ("real_laps", "Real laps already contain traffic and tyre management. This cannot be removed completely.", None, "simplification"),
         ("fresh_tyres", "New stints start on fresh tyres. A set kept from the real race keeps its real age.", None, "simplification"),
@@ -729,7 +796,7 @@ def _assumptions(pit_loss: dict[str, Any], sprint: bool, circuit: Optional[str])
     if circuit in MAX_LAPS_PER_SET:
         rows.append(("max_laps_per_set", "Maximum laps per set, including earlier use and safety-car laps.", MAX_LAPS_PER_SET[circuit], "event rule 2026"))
     if pit_loss["neutral_source"] == "assumed_share_of_green":
-        rows.append(("neutral_pit_loss", "Too few safety-car stops in this race. Loss is taken as this share of the green-flag loss.", NEUTRAL_LOSS_RATIO, "median of other 2026 races"))
+        rows.append(("neutral_pit_loss", "Too few safety-car stops in this race. Loss is taken as this share of the green-flag loss.", NEUTRAL_LOSS_RATIO, "median of 11 other 2026 races, range 0.41 to 0.87"))
     return [{"key": k, "text": t, "value": v, "evidence": e} for k, t, v, e in rows]
 
 
@@ -827,9 +894,17 @@ def analyse_race(
         if car.laps == 0:
             car.stints, car.tyre_issue = [], "The driver completed no lap."
         car.stops = [Stop(s.lap_start - 1, "green") for s in car.stints[1:]]
+        car.pit_laps = [n - 1 for n in outs]
 
     lap_counts = np.array([c.laps for c in cars], dtype=int)
     running = np.array([c.running for c in cars], dtype=bool)
+    visits = _pit_visits(pit, by_lap, {c.number: c.laps for c in cars})
+    pit_mask = np.zeros((len(cars), race_laps + 2), dtype=bool)
+    for i, car in enumerate(cars):
+        car.pit_laps = sorted(set(car.pit_laps) | {l for (n, l) in visits if n == car.number and 1 <= l <= car.laps})
+        for lap in car.pit_laps:
+            pit_mask[i, lap : lap + 2] = True
+    _served_penalties(cars, crossing, race_control, t0)
     reason: Optional[str] = None
     if not cars or race_laps < 2 or not starts or not running.any() or not np.isfinite(crossing[running, race_laps]).any():
         reason = "Lap timing for this race is incomplete."
@@ -871,8 +946,7 @@ def analyse_race(
     clean = _collect_clean_laps(cars, durations, neutral)
     compounds, params, pace, meta = fit_tyres(clean, cars, max_age)
     trend = meta.pop("_point_trend", 0.0)
-    visits = {(p.get("driver_number"), p.get("lap_number")): p for p in pit}
-    pit_loss, pit_samples = _measure_pit_loss(cars, crossing, neutral, windows, params, pace, trend, visits)
+    pit_loss, pit_samples = _measure_pit_loss(cars, crossing, neutral, windows, params, pace, trend, visits, pit_mask)
 
     usable = [c for c, v in compounds.items() if v["usable"]]
     if red:
@@ -888,6 +962,11 @@ def analyse_race(
         reason = f"Only {pit_loss['green_stops']} normal green-flag pit stops. At least {MIN_GREEN_STOPS} are needed to measure the pit loss."
 
     trouble = np.zeros(crossing.shape, dtype=bool)
+    slowed, under_sc = np.zeros(crossing.shape), np.zeros(crossing.shape, dtype=bool)
+    for w in windows:
+        inside = np.diff(w.elapsed(crossing), axis=1, prepend=np.nan)
+        slowed += w.slowdown * np.nan_to_num(inside)
+        under_sc |= (w.kind == "SC") & (np.nan_to_num(inside) > 0)
     lap_time = np.diff(crossing, axis=1, prepend=np.nan)
     for i, car in enumerate(cars):
         if car.tyre_issue is None and np.isfinite(pace[0, i]):
@@ -897,7 +976,9 @@ def analyse_race(
                     off, deg = params[s.compound][0][0], params[s.compound][1][0]
                     model = pace[0, i] + trend * n + off + deg * (s.age_at_start + n - s.lap_start)
                     with np.errstate(invalid="ignore"):
-                        trouble[i, n] = lap_time[i, n] - model > RIVAL_TROUBLE_S
+                        # Lap times in an SC queue differ too much to tell.
+                        limit = np.where(neutral[i, n], VSC_TROUBLE_S, RIVAL_TROUBLE_S)
+                        trouble[i, n] = (lap_time[i, n] - model - slowed[i, n] > limit) & ~under_sc[i, n]
 
     chart = _series(crossing, lap_counts)
     rows = []
@@ -949,7 +1030,7 @@ def analyse_race(
     }
     return RaceModel(
         public, cars, crossing, neutral, windows, race_laps, reason is None, reason, circuit, is_sprint_weekend,
-        compounds, params, pace, trouble, pit_loss, pit_samples, clean,
+        compounds, params, pace, trouble, pit_mask, pit_loss, pit_samples, clean,
     )
 
 
@@ -970,15 +1051,35 @@ class Plan:
     stints: list[Stint]
     matched: list[Optional[int]]  # per new stop: index of the real stop it replaces
     noop: bool
+    owed: float = 0.0  # served penalty without a later stop, added at the finish
 
 
 def _match_stops(new_laps: list[int], real_laps: list[int]) -> list[Optional[int]]:
-    """Pairs new with real stops: same lap first, the rest in order."""
+    """Pairs new with real stops, in order, by the smallest total lap distance.
+
+    A stop on a real stop lap always is that stop. Between those fixed pairs the
+    order is kept and no pair is further apart than ``MATCH_MAX_LAPS``.
+    """
     match: list[Optional[int]] = [real_laps.index(l) if l in real_laps else None for l in new_laps]
-    left = [i for i in range(len(real_laps)) if i not in match]
-    for k, m in enumerate(match):
-        if m is None and left:
-            match[k] = left.pop(0)
+    fixed = [(-1, -1)] + [(k, m) for k, m in enumerate(match) if m is not None] + [(len(new_laps), len(real_laps))]
+    alone = (MATCH_MAX_LAPS + 0.5) / 2  # cost of an unpaired stop
+    for (k0, m0), (k1, m1) in zip(fixed, fixed[1:]):
+        news, olds = list(range(k0 + 1, k1)), list(range(m0 + 1, m1))
+        # best[a][b]: cost and pairs for the first a new and b real stops.
+        best: list[list[tuple[float, list[tuple[int, int]]]]] = [[(alone * b, []) for b in range(len(olds) + 1)]]
+        for a, k in enumerate(news, 1):
+            line = [(alone * a, [])]
+            for b, m in enumerate(olds, 1):
+                pair = best[a - 1][b - 1]
+                line.append(min(
+                    (pair[0] + abs(new_laps[k] - real_laps[m]), pair[1] + [(k, m)]),
+                    (best[a - 1][b][0] + alone, best[a - 1][b][1]),
+                    (line[b - 1][0] + alone, line[b - 1][1]),
+                    key=lambda option: option[0],
+                ))
+            best.append(line)
+        for k, m in best[-1][-1][1]:
+            match[k] = m
     return match
 
 
@@ -1076,8 +1177,12 @@ def _stint_at(stints: list[Stint], lap: int) -> Stint:
     return next(s for s in stints if s.lap_start <= lap <= s.lap_end)
 
 
-def _deltas(model: RaceModel, plan: Plan, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _deltas(model: RaceModel, plan: Plan) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Lap-time changes of one plan per draw and lap.
+
+    Random numbers depend on the driver and the stop only, so editing another
+    driver never changes them. Sets ``plan.owed`` when a served penalty has no
+    later stop to be served at.
 
     Returns:
         ``fixed`` (tyres and removed stops) plus the added stop time if the
@@ -1092,25 +1197,39 @@ def _deltas(model: RaceModel, plan: Plan, rng: np.random.Generator) -> tuple[np.
         if not model.neutral[plan.car, lap] and (old.compound, old.age(lap)) != (new.compound, new.age(lap)):
             fixed[:, lap] += _tyre(model.params, new.compound, new.age(lap)) - _tyre(model.params, old.compound, old.age(lap))
     new_laps = [s.lap_end for s in plan.stints[:-1]]
+    owed: dict[int, float] = defaultdict(float)
     for k, stop in enumerate(car.stops):
-        if stop.lap not in new_laps:
-            fixed[:, stop.lap] -= stop.loss_in
-            fixed[:, stop.lap + 1] -= stop.loss_out
+        if stop.lap in new_laps:
+            continue
+        fixed[:, stop.lap] -= stop.loss_in
+        fixed[:, stop.lap + 1] -= stop.loss_out
+        if stop.penalty_s:
+            later = [l for l in new_laps if l > stop.lap]
+            if k in plan.matched:
+                owed[new_laps[plan.matched.index(k)]] += stop.penalty_s
+            elif later:
+                owed[later[0]] += stop.penalty_s
+            else:
+                plan.owed += stop.penalty_s
     share = model.pit_loss["in_lap_share"]
     real_laps = [s.lap for s in car.stops]
-    for lap, m in zip(new_laps, plan.matched):
+    for k, (lap, m) in enumerate(zip(new_laps, plan.matched)):
+        for target in (green, slow):  # a penalty is served standing still, before the out-lap
+            target[:, lap + 1] += owed[lap]
         if lap in real_laps:
             continue
+        rng = np.random.default_rng([STRATEGY_SEED, car.number, 1, 100 + k if m is None else m])
         for status, target in (("green", green), ("neutral", slow)):
             sample = model.pit_samples[status]
-            median = np.median(rng.choice(sample, (draws, len(sample))), axis=1)
-            if m is not None and car.stops[m].loss_in is not None and car.stops[m].status in model.pit_samples:
+            loss = np.median(rng.choice(sample, (draws, len(sample))), axis=1)
+            loss[0] = np.median(sample)
+            other = rng.choice(sample, draws) - np.median(sample)
+            other[0] = 0.0
+            if m is not None and car.stops[m].status in model.pit_samples:
                 stop = car.stops[m]
-                loss = median + (stop.loss_in + stop.loss_out - np.median(model.pit_samples[stop.status]))
-                loss[0] = np.median(sample) + (stop.loss_in + stop.loss_out - np.median(model.pit_samples[stop.status]))
+                loss += stop.loss_in + stop.loss_out - stop.penalty_s - np.median(model.pit_samples[stop.status])
             else:
-                loss = median + rng.choice(sample, draws) - np.median(sample)
-                loss[0] = np.median(sample)
+                loss += other
             target[:, lap] += share * loss
             target[:, lap + 1] += (1 - share) * loss
     return fixed, green, slow
@@ -1155,15 +1274,17 @@ def simulate_strategy(model: RaceModel, changes: list[dict[str, Any]]) -> dict[s
     draws, n_cars, n_laps = N_DRAWS + 1, len(model.cars), model.race_laps
     real = model.crossing
     cross = np.broadcast_to(real, (draws, *real.shape)).copy()
-    pit = np.zeros((n_cars, n_laps + 2), dtype=bool)  # in-laps and out-laps
+    pit = model.pit.copy()  # in-laps and out-laps
     in_lap = np.zeros_like(pit)
     tyre_pace = np.full((draws, n_cars, n_laps + 1), np.nan)
     new_stints = {p.car: p.stints for p in active}
     for i, car in enumerate(model.cars):
         own = new_stints.get(i, car.stints)
-        for lap in [s.lap_end for s in own[:-1]] + car.pit_passages:
-            pit[i, lap : lap + 2] = True
-            in_lap[i, lap] = True
+        if i in new_stints:
+            pit[i] = False
+            for lap in [s.lap_end for s in own[:-1]] + car.pit_passages:
+                pit[i, lap : lap + 2] = True
+                in_lap[i, lap] = True
         if car.tyre_issue is None and np.isfinite(model.pace[0, i]):
             for s in own:
                 if s.compound in model.params:
@@ -1179,39 +1300,39 @@ def simulate_strategy(model: RaceModel, changes: list[dict[str, Any]]) -> dict[s
     running = np.array([c.running for c in model.cars], dtype=bool)
     ranked = np.array([c.position is not None for c in model.cars], dtype=bool)
     offsets = np.array([c.offset for c in model.cars])
+    for p in active:
+        offsets[p.car] += p.owed
     adjust = np.array([c.lap_adjust for c in model.cars], dtype=int)
-    real_flag = float(np.nanmin(np.where(running, real[:, n_laps], np.nan)))
-    finish_laps = np.zeros((draws, n_cars), dtype=int)
-    finish_time = np.zeros((draws, n_cars))
-    estimated = np.zeros(n_cars, dtype=bool)
-    for k in range(draws):
+    real_flag = float(np.nanmin(np.where(running & (lap_counts == n_laps), real[:, n_laps], np.nan)))
+    finish_laps = np.broadcast_to(lap_counts, (draws, n_cars)).copy()
+    finish_time = np.broadcast_to(real[np.arange(n_cars), lap_counts] + offsets, (draws, n_cars)).copy()
+    estimated = np.zeros((draws, n_cars), dtype=bool)
+    for k in range(draws if active else 0):
         with np.errstate(invalid="ignore"):
-            moved = np.array([np.any(np.abs(cross[k, i] - real[i]) > 1e-9) for i in range(n_cars)])
-        done, times, _, est = _finish(cross[k], lap_counts, running, n_laps, moved, real_flag)
-        changed_laps = running & (moved | (done != lap_counts))
-        done = np.where(changed_laps, np.minimum(done + adjust, n_laps), done)
-        finish_laps[k], finish_time[k] = done, times + offsets
-        if k == 0:
-            estimated = est
+            moved = (np.abs(cross[k] - real) > 1e-9).any(axis=1)
+        finish_laps[k], times, _, estimated[k] = _finish(cross[k], lap_counts, running, n_laps, moved, real_flag, adjust)
+        finish_time[k] = times + offsets
     key = np.where(ranked, -finish_laps * 1e6 + finish_time, np.inf)
     positions = np.argsort(np.argsort(key, axis=1, kind="stable"), axis=1) + 1
     edited = {p.car for p in active}
-    for i in np.flatnonzero(estimated):
+    lost = finish_time - (real[np.arange(n_cars), lap_counts] + np.array([c.offset for c in model.cars]))
+    chosen = _representative(positions, finish_laps, lost, sorted(edited), np.flatnonzero(ranked)) if active else 0
+    for i in np.flatnonzero(estimated[chosen]):
         warnings.append(
             {"code": "estimated_lap", "driver_number": model.cars[i].number,
              "message": f"{model.cars[i].acronym or model.cars[i].number} completes a lap that was never driven. It repeats the driver's last real lap time."}
         )
 
     p10, p90 = np.percentile(positions[1:], [10, 90], axis=0, method="nearest")
-    winner = int(np.argmin(key[0]))
+    winner = int(np.argmin(key[chosen]))
     rows = []
-    for i in np.argsort(key[0], kind="stable"):
+    for i in np.argsort(key[chosen], kind="stable"):
         car = model.cars[i]
-        new = int(positions[0, i]) if ranked[i] else None
-        lap_down = int(finish_laps[0, winner] - finish_laps[0, i])
+        new = int(positions[chosen, i]) if ranked[i] else None
+        lap_down = int(finish_laps[chosen, winner] - finish_laps[chosen, i])
         # Same-lap finish times are comparable; otherwise report whole laps.
-        shift = finish_time[:, i] - (real[i, car.laps] + car.offset) if ranked[i] else None
-        comparable = shift is not None and i in edited and finish_laps[0, i] == car.laps
+        comparable = bool(ranked[i]) and i in edited and finish_laps[chosen, i] == car.laps
+        spread = _time_range(lost[1:, i], finish_laps[1:, i] == car.laps) if comparable else (np.nan, np.nan)
         rows.append(
             {
                 "driver_number": car.number, "name_acronym": car.acronym, "status": car.status,
@@ -1221,12 +1342,12 @@ def simulate_strategy(model: RaceModel, changes: list[dict[str, Any]]) -> dict[s
                 "position_p10": int(p10[i]) if ranked[i] else None,
                 "position_p90": int(p90[i]) if ranked[i] else None,
                 "within_uncertainty": bool(ranked[i] and new != car.position and p10[i] <= car.position <= p90[i]),
-                "laps_completed": int(finish_laps[0, i]), "real_laps_completed": car.laps,
-                "gap_to_winner_s": _r(finish_time[0, i] - finish_time[0, winner]) if ranked[i] and lap_down == 0 else None,
+                "laps_completed": int(finish_laps[chosen, i]), "real_laps_completed": car.laps,
+                "gap_to_winner_s": _r(finish_time[chosen, i] - finish_time[chosen, winner]) if ranked[i] and lap_down == 0 else None,
                 "laps_down": lap_down if ranked[i] else None,
-                "race_time_change_s": _r(shift[0]) if comparable else None,
-                "race_time_change_p10": _r(np.percentile(shift[1:][finish_laps[1:, i] == car.laps], 10)) if comparable and np.any(finish_laps[1:, i] == car.laps) else None,
-                "race_time_change_p90": _r(np.percentile(shift[1:][finish_laps[1:, i] == car.laps], 90)) if comparable and np.any(finish_laps[1:, i] == car.laps) else None,
+                "race_time_change_s": _r(lost[chosen, i]) if comparable else None,
+                "race_time_change_p10": _r(spread[0]),
+                "race_time_change_p90": _r(spread[1]),
             }
         )
     for row in rows:
@@ -1236,8 +1357,8 @@ def simulate_strategy(model: RaceModel, changes: list[dict[str, Any]]) -> dict[s
                  "message": f"{row['name_acronym'] or row['driver_number']}: the position change is within the model uncertainty."}
             )
     # A flagged-off car stops at its new last lap; estimated laps are not charted.
-    shown = np.minimum(finish_laps[0], lap_counts)
-    point = cross[0].copy()
+    shown = np.minimum(finish_laps[chosen], lap_counts)
+    point = cross[chosen].copy()
     for i in range(n_cars):
         point[i, shown[i] + 1 :] = np.nan
     chart = _series(point, shown)
@@ -1259,139 +1380,226 @@ def simulate_strategy(model: RaceModel, changes: list[dict[str, Any]]) -> dict[s
     }
 
 
+def _time_range(lost: np.ndarray, same: np.ndarray) -> tuple[float, float]:
+    """P10 and P90 of the race-time change over draws with the real lap count."""
+    if not same.any():
+        return np.nan, np.nan
+    low, high = np.percentile(lost[same], [10, 90])
+    return float(low), float(high)
+
+
+def _representative(positions: np.ndarray, laps: np.ndarray, lost: np.ndarray, edited: list[int], ranked: np.ndarray) -> int:
+    """The draw shown as the nominal run, one for the whole scenario.
+
+    A run with median parameters is not the median outcome, because passes
+    happen or do not. So the shown run is the draw with the fewest edited
+    drivers outside their own P10-P90 range, then the one closest to the medians.
+    """
+    outside, distance = np.zeros(len(laps)), np.zeros(len(laps))
+    for i in [i for i in edited if i in ranked]:
+        usual = np.percentile(laps[1:, i], 50, method="nearest")
+        same = laps[:, i] == usual
+        p10, p50, p90 = np.percentile(positions[1:, i], [10, 50, 90], method="nearest")
+        t10, t50, t90 = np.percentile(lost[1:, i][same[1:]], [10, 50, 90])
+        outside += ~same | (positions[:, i] < p10) | (positions[:, i] > p90) | (lost[:, i] < t10) | (lost[:, i] > t90)
+        distance += np.abs(positions[:, i] - p50) / max(1.0, p90 - p10) + np.abs(lost[:, i] - t50) / max(0.1, t90 - t10)
+    typical = np.percentile(positions[1:, ranked], 50, axis=0, method="nearest")
+    distance += 0.01 * np.abs(positions[:, ranked] - typical).sum(axis=1)
+    return int(np.lexsort((distance, outside))[0])
+
+
 def _run(
     model: RaceModel, plans: list[Plan], cross: np.ndarray, pit: np.ndarray, in_lap: np.ndarray,
     tyre_pace: np.ndarray,
 ) -> None:
-    """Drives the edited cars lap by lap, all draws at once (updates ``cross``)."""
-    draws, n_laps = cross.shape[0], model.race_laps
-    rng = np.random.default_rng(STRATEGY_SEED + 1)
-    deltas = [_deltas(model, p, rng) for p in plans]
-    fixed, green, slow = (np.stack([d[j] for d in deltas], axis=1) for j in range(3))
-    member = np.array([p.car for p in plans])
-    real = model.crossing
+    """Drives the shifted cars lap by lap, all draws at once (updates ``cross``).
+
+    Edited cars always take part. Any other car takes part from the lap on which
+    it meets a shifted car in at least one draw, and that lap is then repeated
+    with it. Two cars without a shift never influence each other, so a car that
+    meets no shifted car keeps its real crossing times bit by bit.
+    """
+    (draws, n_cars), n_laps = cross.shape[:2], model.race_laps
+    real, row = model.crossing, np.arange(cross.shape[0])
+    is_edited = np.zeros(n_cars, dtype=bool)
+    fixed = np.zeros((draws, n_cars, n_laps + 2))
+    green, slow = np.zeros_like(fixed), np.zeros_like(fixed)
+    foreign = np.zeros((n_cars, n_laps + 1), dtype=bool)
+    for p in plans:
+        is_edited[p.car] = True
+        fixed[:, p.car], green[:, p.car], slow[:, p.car] = _deltas(model, p)
+        foreign[p.car] = _foreign_laps(model, p)
     lap_time = np.diff(real, axis=1, prepend=np.nan)
-    real_pit = np.zeros_like(pit)
-    for i, car in enumerate(model.cars):
-        for lap in [s.lap for s in car.stops] + car.pit_passages:
-            real_pit[i, lap : lap + 2] = True
-    queues = [(j, w, _queue_laps(model, w, real_pit)) for j, w in enumerate(model.windows) if w.kind == "SC"]
+    queues = [(j, w, _queue_laps(model, w, model.pit)) for j, w in enumerate(model.windows) if w.kind == "SC"]
     leader = np.array([np.nanmin(col) if np.isfinite(col).any() else np.inf for col in real.T])
-    sc_lap, sc_time = _sc_laps(model, real_pit, lap_time)
-    foreign = np.stack([_foreign_laps(model, p) for p in plans])
-    quickest = float(np.nanmin(lap_time[:, 2:]))
-    really_passed = _real_passes(real, real_pit, n_laps)
-    row = np.arange(draws)
-    is_edited = np.zeros(len(model.cars), dtype=bool)
-    is_edited[member] = True
-    shift = np.zeros((draws, len(plans)))
-    status = np.zeros((draws, len(plans)), dtype=bool)  # stop happened under SC/VSC
-    exposure = np.zeros((draws, len(plans)))
-    queued = np.zeros((draws, len(plans), len(model.windows)), dtype=bool)  # place in the SC queue is fixed
-    # Per edited car and rival: chance of not having passed yet, and the level the
+    sc_lap, sc_starts, sc_seconds = _sc_laps(model, lap_time)
+    quickest = _catch_up_laps(model, lap_time)
+    really_passed = _real_passes(real, model.pit, n_laps)
+
+    shift = np.zeros((draws, n_cars))
+    status = np.zeros((draws, n_cars), dtype=bool)  # stop happened under SC/VSC
+    exposure = np.zeros((draws, n_cars))
+    queued = np.zeros((draws, n_cars, len(model.windows)), dtype=bool)  # place in the SC queue is fixed
+    # Per car and rival: chance of not having passed yet, and the level the
     # accumulated chance must reach. Uniform levels turn it into a random pass.
-    unpassed = np.ones((draws, len(plans), len(model.cars)))
-    level = rng.uniform(size=unpassed.shape)
+    unpassed = np.ones((draws, n_cars, n_cars))
+    level = np.stack([np.random.default_rng([STRATEGY_SEED, c.number, 2]).uniform(size=(draws, n_cars)) for c in model.cars], axis=1)
     level[0] = PASS_LEVEL
 
-    for n in range(1, n_laps + 1):
-        previous = cross[:, :, n - 1]
-        order = np.argsort(np.where(np.isfinite(previous[:, member]), previous[:, member], np.inf), axis=1, kind="stable")
-        ready = np.broadcast_to(~is_edited, (draws, len(is_edited))).copy()
-        for r in range(len(plans)):
-            m = order[:, r]
-            d = member[m]
-            base = real[d, n]
-            if not np.isfinite(base).any():
-                continue
-            tent = base + shift[row, m] + fixed[row, m, n]
-            stopping = in_lap[d, n]
-            # A shifted car meets the SC/VSC at another point of its lap than it
-            # really did. The difference cancels out once the period is over.
-            # Around an SC stop that is new or gone, the real laps show a car that
-            # was somewhere else in the queue. Use the laps of the field instead.
-            lost = sc_lap[d, n] & foreign[m, n] & np.isfinite(sc_time[n])
-            if lost.any():
-                tent = np.where(lost, cross[row, d, n - 1] + sc_time[n], tent)
-                exposure[row, m] = np.where(lost, 0.0, exposure[row, m])
-                for j, w in enumerate(model.windows):
-                    queued[row, m, j] |= lost & (w.kind == "SC")
+    def drive(n: int, d: np.ndarray) -> None:
+        """One lap of car ``d[draw]``. All cars ahead of it are done."""
+        previous, now, own = cross[:, :, n - 1], cross[:, :, n], is_edited[d]
+        own_prev, base = previous[row, d], real[d, n]
+        tent = base + shift[row, d] + fixed[row, d, n]
+        # Around an SC stop that is new or gone, the real laps show a car that was
+        # somewhere else in the queue. Use what cars at this place really drove.
+        lost = sc_lap[d, n] & foreign[d, n]
+        if lost.any():
+            seconds = _lap_at(own_prev, sc_starts, sc_seconds)
+            lost &= np.isfinite(seconds)
+            tent = np.where(lost, own_prev + seconds, tent)
+            exposure[row, d] = np.where(lost, 0.0, exposure[row, d])
+            for j, w in enumerate(model.windows):
+                queued[row, d, j] |= lost & (w.kind == "SC")
+        # A shifted car meets the SC/VSC at another point of its lap than it
+        # really did. The difference cancels out once the period is over.
+        if model.windows:
             raw_tent, change = tent, np.zeros(draws)
-            for _ in range(3):
-                tent = raw_tent + change - exposure[row, m]
-                change = sum((w.slowdown * (w.elapsed(tent) - w.elapsed(base)) * ~queued[row, m, j] for j, w in enumerate(model.windows)), np.zeros(draws))
-            tent = raw_tent + change - exposure[row, m]
-            exposure[row, m] = np.where(np.isfinite(change), change, exposure[row, m])
+            clock = np.concatenate([base, raw_tent - exposure[row, d]])
+            clock = clock[np.isfinite(clock)]
+            near = [(j, w) for j, w in enumerate(model.windows) if len(clock) and clock.max() > w.start - 60 and clock.min() < w.end + 60]
+            for _ in range(3 if near else 0):
+                tent = raw_tent + change - exposure[row, d]
+                change = sum((w.slowdown * (w.elapsed(tent) - w.elapsed(base)) * ~queued[row, d, j] for j, w in near), np.zeros(draws))
+            tent = raw_tent + change - exposure[row, d]
+            exposure[row, d] = np.where(np.isfinite(change), change, exposure[row, d])
+        if own.any():
             under = np.zeros(draws, dtype=bool)
             for w in model.windows:
                 under |= (tent >= w.start) & (tent <= w.end)
-            status[row, m] = np.where(stopping, under, status[row, m])
-            tent = tent + np.where(status[row, m], slow[row, m, n], green[row, m, n])
+            status[row, d] = np.where(in_lap[d, n], under, status[row, d])
+            tent = tent + np.where(status[row, d], slow[row, d, n], green[row, d, n])
+        with np.errstate(invalid="ignore"):
+            # Nobody gets past the safety car, also not on an in-lap or out-lap:
+            # the real leader followed it, so his crossing is the earliest one.
+            for j, w, formed in queues:
+                early = formed[n] & (own_prev < w.end) & (tent < leader[n])
+                if early.any():
+                    tent = np.where(early, leader[n], tent)
+                    queued[row, d, j] |= early
+                    exposure[row, d] = np.where(early, 0.0, exposure[row, d])
             live = np.isfinite(tent) & (np.abs(tent - base) > 1e-9)
-            if live.any() and n > 1:
-                now = cross[:, :, n]
-                own_prev = previous[row, d]
-                gap_real = base[:, None] - real[:, n][None, :]  # >0: that car was ahead
-                with np.errstate(invalid="ignore"):
-                    # --- Traffic: cars ahead on the same lap -------------
-                    ahead = (previous < own_prev[:, None]) & ready & np.isfinite(now)
-                    faster = tyre_pace[:, :, n] - tyre_pace[row, d, n][:, None]
-                    raw = lap_time[:, n][None, :] - (tent - own_prev)[:, None]
-                    faster = np.where(np.isfinite(faster), faster, raw)
-                    free = pit[:, n][None, :] | (really_passed[n][d] & ~sc_lap[d, n][:, None])
-                    racing = (~model.neutral[d, n] & ~pit[d, n])[:, None]
-                    in_range = ahead & (own_prev[:, None] - previous < PASS_RANGE_S)
-                    chance = np.where(in_range & racing & ~pit[:, n][None, :], pass_probability(faster), 0.0)
-                    left = np.where(in_range, unpassed[row, m] * (1 - np.nan_to_num(chance)), 1.0)
-                    unpassed[row, m] = left
-                    free = free | ((1 - left >= level[row, m]) & in_range | model.trouble[:, n][None, :]) & racing
-                    need = np.where(gap_real > 0, np.minimum(FOLLOWING_GAP_S, gap_real), FOLLOWING_GAP_S)
-                    blocks = ahead & ~free
-                    wall = np.where(blocks, now + need, -np.inf).max(axis=1)
-                    # Dropping back to the following gap must not hand a place to
-                    # a car that was behind and is itself behind the blocker.
-                    front = np.where(blocks, now, -np.inf).max(axis=1)
-                    next_up = (previous > own_prev[:, None]) & ready & (now > np.maximum(front, tent)[:, None])
-                    limit = np.where(next_up, now, np.inf).min(axis=1)
-                    close = np.isfinite(front) & np.isfinite(limit)
-                    wall = np.where(close, np.minimum(wall, np.maximum(limit - 0.01, (front + limit) / 2)), wall)
-                tent = np.where(live & ~pit[d, n], np.maximum(tent, wall), tent)
-                # --- Safety-car queue --------------------------------------
-                # Nobody overtakes under the SC: cars behind stay behind too.
-                with np.errstate(invalid="ignore"):
-                    behind = (previous > own_prev[:, None]) & ready & np.isfinite(now) & ~pit[:, n][None, :]
-                    cap = np.where(behind, now, np.inf).min(axis=1)
-                hold = live & sc_lap[d, n] & ~pit[d, n] & (tent >= cap)
-                tent = np.where(hold, np.maximum(cap - 0.01, own_prev + 1.0), tent)
-                for j, w, formed in queues:
-                    if formed[n]:
-                        use = live & ~pit[d, n] & (tent >= w.start) & (own_prev < w.end)
-                        if use.any():
-                            joined = _join_queue(tent, d, n, previous, now, ready, pit, gap_real, leader)
-                            # Closing up has a limit: no lap quicker than the race's fastest.
-                            joined = np.maximum(joined, np.minimum(tent, own_prev + quickest))
-                            tent = np.where(use, joined, tent)
-                            queued[row, m, j] |= use
-                            exposure[row, m] = np.where(use, 0.0, exposure[row, m])
-            shift[row, m] = np.where(np.isfinite(tent), tent - base, shift[row, m])
-            cross[row, d, n] = np.where(np.abs(shift[row, m]) > 1e-9, tent, base)
-            ready[row, d] = True
+            moved = np.abs(now - real[:, n]) > 1e-9
+            gap_real = base[:, None] - real[:, n][None, :]  # >0: that car was ahead
+            # --- Traffic: cars ahead on the same lap ---------------------
+            meets = (previous < own_prev[:, None]) & np.isfinite(now) & (live[:, None] | moved)
+            faster = tyre_pace[:, :, n] - tyre_pace[row, d, n][:, None]
+            raw = lap_time[:, n][None, :] - (tent - own_prev)[:, None]
+            faster = np.where(np.isfinite(faster), faster, raw)
+            other_pits = pit[:, n][None, :]
+            racing = (~model.neutral[d, n] & ~pit[d, n])[:, None]
+            in_range = meets & (own_prev[:, None] - previous < PASS_RANGE_S)
+            left = np.ones(in_range.shape)
+            if in_range.any():
+                chance = np.where(in_range & racing & ~other_pits, pass_probability(faster), 0.0)
+                left = np.where(in_range, unpassed[row, d] * (1 - np.nan_to_num(chance)), 1.0)
+            unpassed[row, d] = left
+            free = other_pits | model.trouble[:, n][None, :] | (really_passed[n][d] & ~sc_lap[d, n][:, None])
+            free = free | ((1 - left >= level[row, d]) & in_range & racing)
+            need = np.where(gap_real > 0, np.minimum(FOLLOWING_GAP_S, gap_real), FOLLOWING_GAP_S)
+            wall = np.where(meets & ~free, now + need, -np.inf).max(axis=1)
+            held = ~pit[d, n] & (wall > tent)
+            tent = np.where(held, wall, tent)
+            # --- Safety-car queue ----------------------------------------
+            for j, w, formed in queues:
+                use = (live | held) & ~pit[d, n] & (tent >= w.start) & (own_prev < w.end) & formed[n]
+                if use.any():
+                    joined = _join_queue(tent, d, n, previous, now, pit, gap_real, leader)
+                    # Closing up has a limit, the pace of a catching car.
+                    joined = np.maximum(joined, np.minimum(tent, own_prev + quickest[d]))
+                    tent = np.where(use, joined, tent)
+                    queued[row, d, j] |= use
+                    exposure[row, d] = np.where(use, 0.0, exposure[row, d])
+            # A car nobody edited has no reason to beat its real race.
+            tent = np.where(own, tent, np.maximum(tent, base))
+        shift[row, d] = np.where(np.isfinite(tent), tent - base, shift[row, d])
+        now[row, d] = np.where(np.abs(shift[row, d]) > 1e-9, tent, base)
+
+    changed = np.abs(fixed) + np.abs(green) + np.abs(slow)
+    first = int(np.flatnonzero(changed.any(axis=(0, 1)))[0])
+    taking_part = is_edited.copy()
+    for n in range(first, n_laps + 1):
+        state = (shift, status, exposure, queued, unpassed)
+        before = [a.copy() for a in state]
+        while True:
+            cars = np.flatnonzero(taking_part & np.isfinite(real[:, n]))
+            order = cars[np.argsort(cross[:, cars, n - 1], axis=1, kind="stable")]
+            for r in range(len(cars)):
+                drive(n, order[:, r])
+            rest = np.flatnonzero(~taking_part & np.isfinite(real[:, n]))
+            if not len(rest) or not len(cars):
+                break
+            with np.errstate(invalid="ignore"):
+                then, now = cross[:, cars, n - 1][:, :, None], cross[:, cars, n][:, :, None]
+                meets = (np.abs(now[:, :, 0] - real[cars, n]) > 1e-9)[:, :, None] & (then < real[rest, n - 1])
+                meets &= (real[rest, n] < now + FOLLOWING_GAP_S) | (real[rest, n - 1] - then < PASS_RANGE_S)
+            joining = meets.any(axis=(0, 1))
+            if not joining.any():
+                break
+            # Take the train behind it along, it would only join a moment later.
+            for k in np.argsort(real[rest, n]):
+                gap = real[rest[k], n] - real[rest[joining], n]
+                joining[k] |= bool(((gap > 0) & (gap < 2 * PASS_RANGE_S)).any())
+            taking_part[rest[joining]] = True
+            for a, old in zip(state, before):
+                a[...] = old
+            cross[:, cars, n] = real[cars, n]
+        unpassed[:, ~taking_part] = 1.0  # out of range of every shifted car
+        taking_part = is_edited | (np.abs(shift) > 1e-9).any(axis=0)
 
 
-def _sc_laps(model: RaceModel, pit: np.ndarray, lap_time: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Laps of each car touching a full SC and the field's usual time on them."""
+def _sc_laps(model: RaceModel, lap_time: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """What cars drove behind the safety car, by the moment they started the lap.
+
+    Returns:
+        Mask ``[car, lap]`` of laps touching a full SC, then the start times (in
+        ascending order) and lap times of those driven without a pit stop.
+    """
     real = model.crossing
     touched = np.zeros(real.shape, dtype=bool)
     for w in model.windows:
         if w.kind == "SC":
             with np.errstate(invalid="ignore"):
                 touched[:, 1:] |= (real[:, 1:] > w.start) & (real[:, :-1] < w.end)
-    usual = np.full(real.shape[1], np.nan)
-    for n in range(1, real.shape[1]):
-        stayed = touched[:, n] & ~pit[:, max(0, n - 2) : n + 1].any(axis=1) & np.isfinite(lap_time[:, n])
-        if stayed.sum() >= 3:
-            usual[n] = np.median(lap_time[stayed, n])
-    return touched, usual
+    use = touched & ~model.pit[:, : real.shape[1]] & np.isfinite(lap_time)
+    use[:, :2] = False  # the standing start
+    car, lap = np.nonzero(use)
+    starts, seconds = real[car, lap - 1], lap_time[car, lap]
+    order = np.argsort(starts, kind="stable")
+    return touched, starts[order], seconds[order]
+
+
+def _lap_at(moment: np.ndarray, starts: np.ndarray, seconds: np.ndarray) -> np.ndarray:
+    """Lap time a car crossing the line at ``moment`` would drive under the SC.
+
+    Interpolated between the cars that really crossed just before and after it,
+    on whatever lap they were. nan when nobody was near.
+    """
+    if not len(starts):
+        return np.full(moment.shape, np.nan)
+    after = np.clip(np.searchsorted(starts, moment), 0, len(starts) - 1)
+    before = np.maximum(after - 1, 0)
+    near = np.minimum(np.abs(starts[after] - moment), np.abs(starts[before] - moment)) <= SC_REFERENCE_RANGE_S
+    return np.where(near, np.interp(moment, starts, seconds), np.nan)
+
+
+def _catch_up_laps(model: RaceModel, lap_time: np.ndarray) -> np.ndarray:
+    """Quickest lap per car while closing up to the safety-car queue."""
+    green = np.where(model.neutral | model.pit[:, : lap_time.shape[1]], np.nan, lap_time)
+    green[:, :2] = np.nan
+    typical = float(np.nanmedian(green))
+    own = np.array([np.nanmedian(v) if np.isfinite(v).any() else typical for v in green])
+    return SC_CATCH_UP * own
 
 
 def _foreign_laps(model: RaceModel, plan: Plan) -> np.ndarray:
@@ -1421,35 +1629,30 @@ def _real_passes(real: np.ndarray, pit: np.ndarray, n_laps: int) -> np.ndarray:
 
 
 def _join_queue(
-    tent: np.ndarray, d: np.ndarray, n: int, previous: np.ndarray, now: np.ndarray, ready: np.ndarray, pit: np.ndarray,
-    gap_real: np.ndarray, leader: np.ndarray,
+    tent: np.ndarray, d: np.ndarray, n: int, previous: np.ndarray, now: np.ndarray, pit: np.ndarray, gap_real: np.ndarray,
+    leader: np.ndarray,
 ) -> np.ndarray:
     """New crossing time of a car that has closed up in the safety-car queue.
 
     Its place in the order is the one it had a lap earlier, because nobody
     overtakes under the safety car. Cars in the pits are left out. Only cars that
     cross the line in the same pass of the field count, so a lapped car is not
-    pulled forward by a lap.
+    pulled forward by a lap. The first car drives where the real leader drove,
+    because the safety car sets the pace.
     """
     row = np.arange(len(tent))
     passes = np.searchsorted(leader, tent, side="right") - 1
     pass_start = leader[np.clip(passes, 0, len(leader) - 1)]
     with np.errstate(invalid="ignore"):
-        same_lap = ready & np.isfinite(now) & ~pit[:, n][None, :]
-        same_lap[row, d] = False
-        is_ahead = previous <= previous[row, d][:, None]
-        before = np.where(same_lap & is_ahead, now, -np.inf)
-        after = np.where(same_lap & ~is_ahead, now, np.inf)
-    car, front, back = before.argmax(axis=1), before.max(axis=1), after.min(axis=1)
-    with np.errstate(invalid="ignore"):
-        room = np.where(np.isfinite(back), (back - front) / 2, np.inf)
-    # Still behind the car it really followed: keep the real gap.
+        ahead = np.isfinite(now) & ~pit[:, n][None, :] & (previous < previous[row, d][:, None])
+        before = np.where(ahead, now, -np.inf)
+    car, front = before.argmax(axis=1), before.max(axis=1)
+    # Still behind the car it really followed: keep the real gap, unless this car
+    # is closer already. Closing up never means dropping back to an old gap.
     behind = np.where(gap_real > 0, gap_real, np.inf)
-    kept = behind[row, car] <= behind.min(axis=1) + 1e-9
-    wanted = np.where(kept, behind[row, car], SC_QUEUE_GAP_S)
-    wanted = np.clip(np.where(wanted < 2 * room, wanted, room), 0.0, None)
-    front = np.where(np.isfinite(front), front, -1e12)
-    joined = np.where(front >= pass_start, front + wanted, tent)
-    leads = (front < -1e11) & np.isfinite(back)
-    # The leader drops back to the pace car, i.e. to just ahead of the queue.
-    return np.where(leads, back - SC_QUEUE_GAP_S, joined)
+    kept = np.isfinite(behind[row, car]) & (behind[row, car] <= behind.min(axis=1) + 1e-9)
+    leads = ~np.isfinite(front)
+    front = np.where(leads, -1e12, front)
+    wanted = np.where(kept, np.minimum(behind[row, car], np.maximum(tent - front, SC_QUEUE_GAP_S)), SC_QUEUE_GAP_S)
+    joined = np.where(front >= pass_start - 1e-9, front + wanted, tent)
+    return np.where(leads, leader[n], joined)
