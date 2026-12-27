@@ -3,7 +3,7 @@
  * Provides typed asynchronous methods to interact with the FastAPI backend.
  */
 
-import { Driver, DriverLap, DriverTrajectory, Health, LapTelemetry, RacePrediction, SeasonReview, Session, TrackLayout } from '../types/f1';
+import { Driver, DriverLap, DriverTrajectory, Health, LapTelemetry, RacePrediction, SeasonReview, Session, StrategyAnalysis, StrategyChange, StrategySimulation, TrackLayout } from '../types/f1';
 
 const API_BASE = '/api';
 
@@ -113,6 +113,36 @@ export async function fetchSeasonReview(year: number): Promise<SeasonReview> {
   if (!res.ok) {
     const body = await res.json().catch(() => null);
     throw new Error(typeof body?.detail === 'string' ? body.detail : `Failed to load the season review: ${res.statusText}`);
+  }
+  return res.json();
+}
+
+/** Actual strategies and fitted tyre model of a finished race; check `supported`. */
+export async function fetchStrategyRace(sessionKey: number): Promise<StrategyAnalysis> {
+  const res = await fetch(`${API_BASE}/strategy/race?session_key=${sessionKey}`);
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(typeof body?.detail === 'string' ? body.detail : `Failed to load the race analysis: ${res.status} ${res.statusText}`);
+  }
+  return res.json();
+}
+
+/** Hypothetical scenario; a refused strategy throws the backend's readable reason. */
+export async function simulateStrategy(
+  sessionKey: number,
+  changes: StrategyChange[],
+  signal?: AbortSignal
+): Promise<StrategySimulation> {
+  const res = await fetch(`${API_BASE}/strategy/simulate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_key: sessionKey, changes }),
+    signal,
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    // Refused strategies send a string `detail`; malformed input sends an array
+    throw new Error(typeof body?.detail === 'string' ? body.detail : `Simulation failed: ${res.status} ${res.statusText}`);
   }
   return res.json();
 }
