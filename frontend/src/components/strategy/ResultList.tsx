@@ -183,7 +183,7 @@ export function ResultList({ analysis, scenario, focused, onFocus }: ResultListP
                 <span className="h-4 w-1 shrink-0 rounded-full" style={{ backgroundColor: colour }} />
                 <span className="font-semibold">{who}</span>
                 {row?.edited && (
-                  <Pencil size={ICON.sm} className="shrink-0 text-violet-200" aria-label="strategy changed" />
+                  <Pencil size={ICON.sm} className="hidden shrink-0 text-violet-200 sm:block" aria-label="strategy changed" />
                 )}
               </span>
               <span className="text-zinc-400">{row ? formatPosition(real) : ''}</span>
