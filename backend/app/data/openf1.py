@@ -313,6 +313,22 @@ class OpenF1Client:
         """Retrieves weather samples (air/track temperature, rainfall) for a session."""
         return await self.get("weather", {"session_key": session_key})
 
+    async def get_stints(self, session_key: int) -> list[dict[str, Any]]:
+        """Retrieves tyre stints (compound, lap range, tyre age at start) for a session."""
+        return await self.get("stints", {"session_key": session_key})
+
+    async def get_pit(self, session_key: int) -> list[dict[str, Any]]:
+        """Retrieves pit-lane visits for a session.
+
+        ``pit_duration`` is the time spent in the pit lane, not the race time
+        lost by stopping. Red-flag periods show up as very long visits.
+        """
+        return await self.get("pit", {"session_key": session_key})
+
+    async def get_race_control(self, session_key: int) -> list[dict[str, Any]]:
+        """Retrieves race control messages (flags, safety cars, penalties) for a session."""
+        return await self.get("race_control", {"session_key": session_key})
+
     async def get_driver_fastest_lap(
         self, session_key: int, driver_number: int
     ) -> Optional[dict[str, Any]]:
