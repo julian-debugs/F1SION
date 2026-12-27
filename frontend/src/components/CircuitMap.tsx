@@ -1002,7 +1002,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
                   textAnchor="middle"
                   fill="#ffffff"
                   fontSize="14"
-                  fontFamily="Formula1-Display-Bold, Formula1-Bold, sans-serif"
+                  fontFamily="Formula1-Display-Bold, sans-serif"
                 >
                   {selectedDriver?.name_acronym || 'P1'}
                 </text>
@@ -1044,7 +1044,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
                   ) : (
                     <div
                       className="h-full w-full flex items-center justify-center text-caption text-white"
-                      style={{ background: `${driverColor}30`, fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif' }}
+                      style={{ background: `${driverColor}30`, fontFamily: 'Formula1-Display-Bold, sans-serif' }}
                     >
                       {selectedDriver?.name_acronym}
                     </div>
@@ -1053,7 +1053,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
 
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-body text-white leading-tight" style={{ fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif' }}>
+                    <span className="text-body text-white leading-tight" style={{ fontFamily: 'Formula1-Display-Bold, sans-serif' }}>
                       {selectedDriver?.name_acronym}
                     </span>
                     <span
@@ -1142,9 +1142,9 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
             <div>
               <div
                 ref={speedKmhRef}
-                className="text-[46px] font-bold leading-none text-white"
+                className="min-w-[3ch] text-[46px] font-bold leading-none text-white"
                 style={{
-                  fontFamily: 'Formula1-Display-Bold, Formula1-Bold, sans-serif',
+                  fontFamily: 'Formula1-Display-Bold, sans-serif',
                   textShadow: '0 2px 14px rgba(0,0,0,0.85), 0 0 3px rgba(0,0,0,0.9)',
                 }}
               >

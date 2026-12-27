@@ -2,53 +2,24 @@
 @tailwind components;
 @tailwind utilities;
 
-/* F1-style typefaces.
-   The proprietary Formula1 *.ttf files are optional local files (gitignored):
-   drop them into frontend/public/fonts/ and they take priority automatically.
-   Otherwise the bundled open substitute Titillium Web (OFL, the classic F1
-   web font) is used, loaded from the vendored files below. */
+/* Display typefaces: Anybody Expanded Black (OFL, vendored subset).
+   The wordmark is italic to match the slant of the logo, driver acronyms are
+   upright so they stay easy to scan. */
 @font-face {
-  font-family: 'Formula1';
-  src: url('/fonts/Formula1-Regular.ttf') format('truetype'),
-       url('/fonts/TitilliumWeb-Regular.woff2') format('woff2');
-  font-weight: 400;
+  font-family: 'F1SION-Wordmark';
+  src: url('/fonts/Anybody-Wordmark.woff2') format('woff2'); /* glyphs: F1SION */
+  font-weight: 900;
   font-style: normal;
   font-display: swap;
 }
 
-@font-face {
-  font-family: 'Formula1-Bold';
-  src: url('/fonts/Formula1-Bold.ttf') format('truetype'),
-       url('/fonts/TitilliumWeb-Bold.woff2') format('woff2');
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-
-/* Formula1 Display Bold — the heavy display cut used for acronyms */
+/* Driver acronyms and the speed readout. The proprietary Formula1-Bold.ttf is
+   an optional local file (gitignored) and takes priority when present. */
 @font-face {
   font-family: 'Formula1-Display-Bold';
   src: url('/fonts/Formula1-Bold.ttf') format('truetype'),
-       url('/fonts/TitilliumWeb-Black.woff2') format('woff2');
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'Formula1-Wide';
-  src: url('/fonts/Formula1-Wide.ttf') format('truetype'),
-       url('/fonts/TitilliumWeb-Black.woff2') format('woff2');
-  font-weight: 800;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'Formula1-Black';
-  src: url('/fonts/Formula1-Black.ttf') format('truetype'),
-       url('/fonts/TitilliumWeb-Black.woff2') format('woff2');
-  font-weight: 900;
+       url('/fonts/Anybody-ExpandedBlack.woff2') format('woff2');
+  font-weight: 400 900;
   font-style: normal;
   font-display: swap;
 }

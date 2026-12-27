@@ -138,3 +138,17 @@ def test_cache_path_cannot_leave_the_cache_directory() -> None:
     assert normal.name == "car_data_dategt==2026-12-05T14_00_00.000_session_key=1.json"
     hostile = client._get_cache_path("laps", {"session_key": "/../../etc/passwd"})
     assert hostile.parent == normal.parent
+
+
+async def test_strategy_endpoints_are_session_scoped_and_cached(env: Env) -> None:
+    for fetch, endpoint in (
+        (env.client.get_stints, "stints"),
+        (env.client.get_pit, "pit"),
+        (env.client.get_race_control, "race_control"),
+    ):
+        before = len(env.calls)
+        first = await fetch(KEY)
+        assert env.calls[-1].endswith(f"/{endpoint}?session_key={KEY}")
+        assert await fetch(KEY) == first
+        assert len(env.calls) == before + 1  # second call served from disk
+        assert (env.cache / f"{endpoint}_session_key={KEY}.json").exists()

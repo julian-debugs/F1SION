@@ -4,7 +4,7 @@ Defines request/response contracts for F1 sessions, track layouts,
 drivers, lap telemetry, and machine learning predictions.
 """
 
-from typing import Literal, Optional
+from typing import Literal, Optional, Union
 from pydantic import BaseModel, Field
 
 
@@ -352,3 +352,222 @@ class SeasonReviewResponse(BaseModel):
     skipped: list[ReviewSkipped]
     summary: ReviewSummary
     races: list[ReviewRace]
+
+
+# ---------------------------------------------------------------------------
+# Race-strategy simulator (app.ml.strategy)
+#
+# Three kinds of values are served and must stay distinguishable:
+#   actual results  - what happened in the race (OpenF1 / official classification)
+#   fitted model    - estimates from that race's laps, with uncertainty
+#   hypothetical    - outcome of a strategy nobody drove; never a result or forecast
+# ---------------------------------------------------------------------------
+
+DryCompound = Literal["SOFT", "MEDIUM", "HARD"]
+TyreCompound = Literal["SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET"]
+DriverRaceStatus = Literal["classified", "classified_retired", "retired", "dns", "dsq", "not_classified"]
+
+
+class StrategyCurvePoint(BaseModel):
+    """Fitted tyre model at one tyre age."""
+    age: int = Field(..., description="Laps the set has completed before the lap")
+    delta_s: Optional[float] = Field(
+        ..., description="Fitted model: lap time relative to a new reference-compound tyre, in seconds"
+    )
+    p10: Optional[float] = Field(..., description="Fitted model: 10th percentile of delta_s")
+    p90: Optional[float] = Field(..., description="Fitted model: 90th percentile of delta_s")
+    extrapolated: bool = Field(..., description="True beyond the oldest set observed in this race")
+
+
+class StrategyCompound(BaseModel):
+    """Fitted tyre behaviour of one dry compound in this race."""
+    compound: DryCompound
+    usable: bool = Field(..., description="False when the fit is too weak to simulate this compound")
+    reason: Optional[str] = Field(..., description="Why the compound is not usable; null when usable")
+    is_reference: bool = Field(..., description="The compound whose offset is defined as 0")
+    offset_s: Optional[float] = Field(..., description="Fitted model: pace offset of a new set to the reference (s)")
+    offset_low: Optional[float] = Field(..., description="Fitted model: 5th percentile of offset_s")
+    offset_high: Optional[float] = Field(..., description="Fitted model: 95th percentile of offset_s")
+    degradation_s_per_lap: Optional[float] = Field(..., description="Fitted model: time lost per lap of tyre age (s)")
+    degradation_low: Optional[float] = Field(..., description="Fitted model: 5th percentile of degradation")
+    degradation_high: Optional[float] = Field(..., description="Fitted model: 95th percentile of degradation")
+    clean_laps: int = Field(..., description="Actual: green-flag laps used for the fit")
+    stints: int = Field(..., description="Actual: stints contributing clean laps")
+    drivers: int = Field(..., description="Actual: drivers contributing clean laps")
+    max_observed_age: int = Field(..., description="Actual: oldest tyre age seen in this race (laps)")
+    max_allowed_age: int = Field(..., description="Oldest tyre age the simulator accepts (laps)")
+    curve: list[StrategyCurvePoint] = Field(..., description="Fitted model: lap-time delta by tyre age")
+
+
+class StrategyFit(BaseModel):
+    """Quality figures of the fitted race model."""
+    laps_used: int = Field(..., description="Clean laps used for the fit")
+    lap_trend_s: Optional[float] = Field(..., description="Fitted model: lap-time change per race lap (fuel, track)")
+    identifying_spread_laps: Optional[float] = Field(
+        ..., description="How well tyre age can be told apart from the lap trend (laps; higher is better)"
+    )
+    residual_s: Optional[float] = Field(..., description="Typical error of the fitted lap times (s)")
+
+
+class StrategyPitLoss(BaseModel):
+    """Estimated race time lost by a normal pit stop: actual laps against fitted or reference laps."""
+    green_s: Optional[float] = Field(None, description="Estimate: median green-flag loss, actual laps minus fitted clean laps (s)")
+    green_p10: Optional[float] = Field(None, description="10th percentile of estimated green-flag losses (s)")
+    green_p90: Optional[float] = Field(None, description="90th percentile of estimated green-flag losses (s)")
+    in_lap_share: Optional[float] = Field(None, description="Share of the loss that falls on the in-lap")
+    green_stops: int = Field(..., description="Normal green-flag stops measured")
+    neutral_s: Optional[float] = Field(None, description="Loss under SC/VSC (s); see neutral_source")
+    neutral_stops: int = Field(..., description="Normal SC/VSC stops measured")
+    neutral_source: Optional[Literal["measured", "assumed_share_of_green"]] = Field(
+        None, description="Whether neutral_s was measured or is an assumption; null when unknown"
+    )
+
+
+class StrategyNeutralisation(BaseModel):
+    """Actual safety-car or virtual-safety-car period."""
+    type: Literal["SC", "VSC"] = Field(..., description="Actual: safety car or virtual safety car")
+    lap_start: Optional[int] = Field(..., description="Actual: first affected lap of the leader")
+    lap_end: Optional[int] = Field(..., description="Actual: last affected lap of the leader")
+    until_finish: bool = Field(..., description="True when the race ended neutralised")
+
+
+class StrategyAssumption(BaseModel):
+    """A constant or simplification behind the simulation."""
+    key: str
+    text: str
+    value: Optional[Union[int, float, str]] = Field(None, description="The assumed constant; null for a plain simplification")
+    evidence: str = Field(..., description="What the assumption rests on (rule, measurement, simplification, none)")
+
+
+class StrategyStintInfo(BaseModel):
+    """One set of tyres, laps inclusive. The parent field says whether it is actual or hypothetical."""
+    compound: TyreCompound = Field(..., description="Compound of the set")
+    lap_start: int = Field(..., description="First lap on the set")
+    lap_end: int = Field(..., description="Last lap on the set")
+    tyre_age_at_start: int = Field(..., description="Laps the set had completed before lap_start")
+
+
+class StrategyRealStop(BaseModel):
+    """Actual tyre change."""
+    lap: int = Field(..., description="In-lap; the new set is used from the next lap")
+    status: Literal["green", "neutral", "mixed"] = Field(..., description="Flag state (neutral = SC/VSC)")
+    compound: TyreCompound = Field(..., description="Compound fitted at this stop")
+    time_lost_s: Optional[float] = Field(..., description="Estimate of race time lost at this actual stop (near a safety car: race median adjusted by pit-lane time); null if unmeasurable")
+
+
+class StrategyLap(BaseModel):
+    """Order after one lap. The parent field says whether it is actual or hypothetical."""
+    lap: int = Field(..., description="Completed lap")
+    position: Optional[int] = Field(..., description="Position at the line; null if unknown")
+    gap_to_leader_s: Optional[float] = Field(..., description="Time behind the first car on the same lap number (s)")
+
+
+class StrategyRaceDriver(BaseModel):
+    """What one driver actually did, and whether it can be edited."""
+    driver_number: int
+    name_acronym: Optional[str]
+    full_name: Optional[str]
+    team_name: Optional[str]
+    team_colour: Optional[str] = Field(..., description="HEX colour (#RRGGBB)")
+    real_position: Optional[int] = Field(..., description="Actual result: official finishing position")
+    status: DriverRaceStatus = Field(..., description="Actual result: how the race ended for this driver")
+    laps_completed: int = Field(..., description="Actual result: official completed laps")
+    editable: bool
+    editable_reason: Optional[str] = Field(..., description="Why the driver cannot be edited; null when editable")
+    note: Optional[str] = Field(..., description="Restriction on an editable driver, if any")
+    stints: list[StrategyStintInfo] = Field(..., description="Actual stints; empty when tyre data is unreliable")
+    stops: list[StrategyRealStop] = Field(..., description="Actual stops; empty when tyre data is unreliable")
+    pit_lane_passages: list[int] = Field(..., description="In-laps of pit-lane visits without a tyre change")
+    time_correction_s: Optional[float] = Field(..., description="Official result minus timing-data clock (s), e.g. a penalty; inferred, not official, when the source is inferred_post_race_penalty")
+    time_correction_source: Optional[
+        Literal["official_gap", "race_control", "inferred_post_race_penalty"]
+    ] = Field(..., description="Origin of the correction; inferred_post_race_penalty is a guess; null without a correction")
+    laps: list[StrategyLap] = Field(..., description="Actual lap chart")
+
+
+class StrategyAnalysisResponse(BaseModel):
+    """Analysis of a finished race: actual data plus the tyre model fitted to it."""
+    session_key: int
+    category: Literal["actual_result_with_fitted_model"]
+    supported: bool = Field(..., description="False when this race cannot be simulated")
+    reason: Optional[str] = Field(..., description="Why the race is unsupported; null when supported")
+    race_laps: int = Field(..., description="Actual result: laps completed by the winner")
+    is_sprint_weekend: bool
+    neutralisations: list[StrategyNeutralisation]
+    compounds: list[StrategyCompound] = Field(..., description="Fitted model per dry compound")
+    fit: StrategyFit
+    pit_loss: StrategyPitLoss
+    assumptions: list[StrategyAssumption]
+    drivers: list[StrategyRaceDriver]
+
+
+class StrategyStopInput(BaseModel):
+    """One planned stop of a hypothetical strategy."""
+    lap: int = Field(..., ge=1, le=200, description="In-lap; the new set is used from the next lap")
+    compound: DryCompound
+
+
+class StrategyChange(BaseModel):
+    """Hypothetical strategy for one driver."""
+    driver_number: int = Field(..., ge=1, le=999)
+    start_compound: DryCompound
+    stops: list[StrategyStopInput] = Field(default_factory=list, max_length=10)
+
+
+class StrategySimulateRequest(BaseModel):
+    """Body of POST /api/strategy/simulate."""
+    session_key: int = Field(..., ge=1)
+    changes: list[StrategyChange] = Field(
+        ..., max_length=30, description="One entry per edited driver; unlisted drivers keep their real race"
+    )
+
+
+class StrategyResultRow(BaseModel):
+    """One driver's outcome in the hypothetical scenario, next to the actual one."""
+    driver_number: int
+    name_acronym: Optional[str]
+    status: DriverRaceStatus = Field(..., description="Actual result; retirements stay as they happened")
+    edited: bool = Field(..., description="True when this driver's strategy differs from the real one")
+    new_position: Optional[int] = Field(..., description="Hypothetical finishing position")
+    real_position: Optional[int] = Field(..., description="Actual result: official finishing position")
+    position_change: Optional[int] = Field(..., description="real_position - new_position; positive = gained")
+    position_p10: Optional[int] = Field(..., description="Hypothetical: 10th percentile position (model uncertainty)")
+    position_p90: Optional[int] = Field(..., description="Hypothetical: 90th percentile position (model uncertainty)")
+    within_uncertainty: bool = Field(..., description="True when the position changed but the real position is inside p10-p90; false also when the position did not change")
+    laps_completed: int = Field(..., description="Hypothetical completed laps")
+    real_laps_completed: int = Field(..., description="Actual result: completed laps")
+    gap_to_winner_s: Optional[float] = Field(..., description="Hypothetical gap; null when lapped or unclassified")
+    laps_down: Optional[int] = Field(..., description="Hypothetical laps behind the winner")
+    race_time_change_s: Optional[float] = Field(
+        ..., description="Hypothetical race time minus actual (negative = faster); edited drivers only"
+    )
+    race_time_change_p10: Optional[float] = Field(..., description="Hypothetical: 10th percentile of race_time_change_s")
+    race_time_change_p90: Optional[float] = Field(..., description="Hypothetical: 90th percentile of race_time_change_s")
+
+
+class StrategyScenarioDriver(BaseModel):
+    """Stints and lap chart of one driver in the scenario."""
+    driver_number: int
+    name_acronym: Optional[str]
+    edited: bool
+    stints: list[StrategyStintInfo] = Field(..., description="Hypothetical if edited, otherwise actual")
+    laps: list[StrategyLap] = Field(..., description="Hypothetical lap chart")
+
+
+class StrategyWarning(BaseModel):
+    """Caveat of a scenario."""
+    code: str = Field(..., description="tyre_age_extrapolated, estimated_lap or within_uncertainty")
+    driver_number: int
+    message: str
+
+
+class StrategySimulationResponse(BaseModel):
+    """A hypothetical scenario. Never an actual result and not a forecast."""
+    session_key: int
+    category: Literal["hypothetical_scenario"]
+    race_laps: int = Field(..., description="Actual race distance used by the scenario")
+    changed: bool = Field(..., description="False when the request equals the real race")
+    result: list[StrategyResultRow] = Field(..., description="Hypothetical classification, best first")
+    drivers: list[StrategyScenarioDriver]
+    warnings: list[StrategyWarning]
+    simulations: int = Field(..., description="Number of model draws behind the ranges")

@@ -18,6 +18,7 @@ An F1 analytics, prediction and simulation platform built on [OpenF1](https://op
 | 🏎️ **Qualifying** | Fastest laps replayed on the circuit with live sector timing and speed |
 | 👻 **Compare** | Two drivers, one lap: delta, speed, throttle, brake, gear and ghost cars |
 | 🕰️ **Review** | The 2026 season replayed: what a model trained on earlier seasons predicted, next to the official results |
+| 🛞 **Strategy** | Hypothetical re-runs of 2026 races with changed tyre and pit strategies, with the actual race as the anchor |
 | 🔮 **Predictions** | Pace-index baseline, optional XGBoost blend and 4,000 Monte-Carlo races |
 
 ---
@@ -25,35 +26,42 @@ An F1 analytics, prediction and simulation platform built on [OpenF1](https://op
 ## 🏁 Showcase
 
 ### Qualifying
-![Qualifying tab with the circuit map and the fastest-lap list](docs/screenshots/qualifying.jpg)
+![Qualifying tab: Leclerc's paused lap on the Monza map next to the fastest-lap list](docs/screenshots/qualifying.jpg)
 
 ### Compare
-![Compare tab with a paused ghost-car replay and telemetry traces](docs/screenshots/compare.jpg)
+![Compare tab: Piastri against Russell at Suzuka, paused ghost-car replay and telemetry traces](docs/screenshots/compare.jpg)
 
 ### Review
-![Review tab with predicted order against official result for one race](docs/screenshots/review.jpg)
+![Review tab: predicted order against the official result at Yas Marina](docs/screenshots/review.jpg)
+
+Yas Marina is one of the better predicted races: the winner and five other places were exactly right (order match 0.90, season average 0.83). The tab lists every race, including the misses.
+
+### Strategy
+![Strategy tab: hypothetical Hungaroring race with one Hamilton pit stop removed](docs/screenshots/strategy.jpg)
+
+A hypothetical scenario, not a result: Hamilton at the Hungaroring with two stops instead of three. The model moves him from P5 to P3, with a likely range of P2 to P4.
 
 ### Predictions
-![Predictions tab with the simulated podium and probabilities](docs/screenshots/predictions.jpg)
+![Predictions tab: simulated podium and probabilities for Singapore](docs/screenshots/predictions.jpg)
 
 <details>
 <summary>📦 More screenshots</summary>
 
 **Circuit close-up** — sector colours, live sector timing and the pinnable driver card:
 
-![Circuit map with pinned driver card](docs/screenshots/circuit-closeup.jpg)
+![Spa-Francorchamps map with Lawson's pinned driver card](docs/screenshots/circuit-closeup.jpg)
 
 **How this prediction came about** — the seven-step pipeline from raw data to output:
 
-![Prediction pipeline view](docs/screenshots/pipeline.jpg)
+![Prediction pipeline view for Zandvoort](docs/screenshots/pipeline.jpg)
 
 **Score composition** — how the baseline pace index was built, feature by feature:
 
-![Score composition for a driver](docs/screenshots/score-composition.jpg)
+![Score composition for Alonso in Austin](docs/screenshots/score-composition.jpg)
 
 **Simulated finish distribution** — percentile ranges and DNF share per driver:
 
-![Simulated finish distribution](docs/screenshots/finish-distribution.jpg)
+![Simulated finish distribution for Ocon in Melbourne](docs/screenshots/finish-distribution.jpg)
 
 </details>
 
@@ -183,12 +191,21 @@ The Review tab replays a finished season: for every Grand Prix, the order a mode
 
 The script refuses to write unless it reproduces the numbers in `eval_report.json`. A fresh clone has no review file, and the tab then shows this command. Method and limits: [docs/ml-model.md](docs/ml-model.md), section 9.1.
 
+---
+
+## 🛞 Strategy simulator
+
+For a finished 2026 Grand Prix, the simulator re-runs the race with a different tyre sequence or number of stops for chosen drivers, keeping everything else as it happened. Tyre degradation comes from the race's own laps, pit loss from its stops, and overtaking from measured 2026 passes. The output is a **hypothetical scenario**, not a result or a forecast. Unchanged strategies reproduce the official order. The tyre model was validated on allowed compounds only; finishing positions were not validated. In the **Strategy** tab you pick a race, drag pit stops and swap compounds for any number of drivers, and compare the hypothetical order with the actual result.
+
+Method, rule sources, validation, limitations and the evaluation command: [docs/strategy-model.md](docs/strategy-model.md).
+
 ## 🔌 API behaviour
 
 Contract source: `backend/app/models/schemas.py`, `backend/app/api/routes.py`, mirrored in `frontend/src/types/f1.ts`.
 
 - `GET /api/sessions` returns `is_cancelled` (`boolean | null`) on every session. Cancelled weekends are hidden in the UI.
 - `GET /api/sessions/{session_key}/drivers/{driver_number}/telemetry` returns the raw `car_data` samples of the driver's fastest lap (about 3.7 Hz, not interpolated; `brake` is on/off), with `lap_number`, `lap_duration` and `classified_best` from the official classification. The Compare tab warns when the two times differ, which can mean the lap was deleted. It aligns the two laps by distance integrated from speed, so distance and the delta within the lap are approximate (within 0.1 s of the official sector gaps in the three 2026 qualifyings checked); the delta at the finish equals the lap time gap.
+- `GET /api/strategy/race?session_key=` returns the actual race (stints, stops, safety cars, lap chart) and the tyre and pit-loss model fitted to it. Races the model cannot handle return 200 with `supported=false` and a reason. `POST /api/strategy/simulate` takes a `session_key` and per-driver strategy changes and returns a hypothetical classification with ranges (`category: hypothetical_scenario`). It answers 422 with a readable reason for a strategy that cannot be simulated. Contract and error codes: [docs/strategy-model.md](docs/strategy-model.md), section 13.
 - `GET /api/review/season?year=` returns the stored backtest (predictions, simulated probabilities and official results per race and driver). It answers 404 with the generating command when `season_review_<year>.json` does not exist.
 - `GET /api/sessions/{session_key}/drivers` returns every `session_result` row, not only the roster. Driver numbers missing from the session roster are resolved from sibling sessions of the same meeting; if none has them, the entry is an explicit fallback (`name_acronym` `#N`, `team_name` `Unknown`). Roster drivers without a result come last with `position: null`. The optional `no_classification` flag (`boolean | null`) is true when there is no result row, a null position, DNS, or no qualifying time. Positions are never invented; the UI shows `—` or `No time` instead.
 - `GET /api/predictions/race?session_key=`: 404 with an explicit message for an unknown `session_key`, for a weekend whose Grand Prix was cancelled, or for a weekend without a Race session (for example testing); 502 when OpenF1 is unavailable or rate-limiting; 500 for other failures.
@@ -226,13 +243,13 @@ f1sion/
 │   ├── app/
 │   │   ├── api/             # FastAPI REST route definitions
 │   │   ├── data/            # OpenF1 client and disk cache
-│   │   ├── ml/              # Weekend features, race predictor (baseline / XGBoost blend, Monte-Carlo), training helpers
+│   │   ├── ml/              # Weekend features, race predictor (baseline / XGBoost blend, Monte-Carlo), training helpers, race-strategy engine (strategy.py)
 │   │   │   └── artifacts/   # Local model + evaluation report (git-ignored, optional)
 │   │   ├── models/          # Pydantic schemas and data contracts
 │   │   ├── config.py        # F1SION_* environment settings (CORS origins, shutdown flag)
 │   │   └── main.py          # ASGI application entrypoint
 │   ├── cache/               # Local OpenF1 cache and ML dataset (git-ignored)
-│   ├── scripts/             # ml_dataset.py, evaluate_model.py, season_review.py, train_model.py, explore_f1.py (FastF1 exploration)
+│   ├── scripts/             # ml_dataset.py, evaluate_model.py, season_review.py, evaluate_strategy.py, train_model.py, explore_f1.py (FastF1 exploration)
 │   ├── tests/               # pytest suite (network access blocked), incl. test_ml_pipeline.py
 │   ├── pytest.ini           # pytest configuration
 │   ├── requirements.txt     # Python runtime dependencies
@@ -241,7 +258,7 @@ f1sion/
 ├── frontend/
 │   ├── public/
 │   │   ├── logo.svg         # App logo and favicon
-│   │   └── fonts/           # Titillium Web substitute + optional Formula 1 fonts
+│   │   └── fonts/           # Anybody (wordmark, acronyms) + optional Formula 1 font
 │   ├── src/
 │   │   ├── components/      # CircuitMap, ComparePanel, ReviewPanel, Leaderboard, PredictionsPanel, Header, …
 │   │   ├── services/        # Typed API clients
@@ -256,6 +273,7 @@ f1sion/
 ├── docs/
 │   ├── assets/              # README banner
 │   ├── ml-model.md          # Race model methodology, evaluation and limitations
+│   ├── strategy-model.md    # Race-strategy simulator: method, validation and limitations
 │   └── screenshots/         # README images
 │
 ├── .run/                    # PID file of the running session (git-ignored)
@@ -272,26 +290,21 @@ f1sion/
 - [x] Race prediction engine (baseline, optional XGBoost blend, Monte-Carlo; see [docs/ml-model.md](docs/ml-model.md))
 - [x] Telemetry comparison with ghost-car replay
 - [x] 2026 season review: predictions against real results (a backtest)
-- [ ] Tyre degradation and pit window strategy simulator
+- [x] Tyre degradation and pit window strategy simulator
 - [ ] Live telemetry streaming (2027 season)
 
 ---
 
 ## 🎨 Fonts
 
-The app ships with the bundled open substitute **Titillium Web** (SIL Open Font License, the classic F1 web font) — no setup required. The woff2 files live in `frontend/public/fonts/` together with the license (`LICENSE-TitilliumWeb.txt`).
+The wordmark and the driver acronyms use **[Anybody](https://github.com/Etcetera-Type-Co/Anybody)** Expanded Black (SIL Open Font License), italic in the wordmark and upright for acronyms. Subset woff2 files live in `frontend/public/fonts/` together with the license (`LICENSE-Anybody.txt`), so no setup is required.
 
-**Optional:** To use the authentic Formula 1 typeface for driver acronyms, drop the font files into `frontend/public/fonts/` (they take priority over Titillium automatically):
-
-- `Formula1-Regular.ttf`
-- `Formula1-Bold.ttf` (also used for the display/bold and wide cuts)
-- `Formula1-Wide.ttf`
-- `Formula1-Black.ttf`
+**Optional:** To use the authentic Formula 1 typeface for driver acronyms, drop `Formula1-Bold.ttf` into `frontend/public/fonts/`. It takes priority automatically.
 
 **Important:** The Formula 1 typeface is **proprietary** and not openly licensed.
 
 - For **personal, non-commercial use**: Place the files locally; they are **excluded from version control** via `.gitignore`.
-- For **public repositories / commercial use**: Keep the Titillium substitution or use another open-source alternative.
+- For **public repositories / commercial use**: Keep Anybody or use another open-source alternative.
 
 ---
 

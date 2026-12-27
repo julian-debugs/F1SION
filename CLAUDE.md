@@ -13,22 +13,24 @@ F1 analytics, prediction and simulation platform: qualifying playback on an inte
 ```
 backend/app/main.py            FastAPI app + CORS (origins from config)
 backend/app/config.py          env-driven settings: CORS origins, shutdown guard flag
-backend/app/api/routes.py      all /api endpoints (sessions, track, drivers, lap, trajectory, telemetry, laps, review/season, predictions/race, health, shutdown)
+backend/app/api/routes.py      all /api endpoints (sessions, track, drivers, lap, trajectory, telemetry, laps, review/season, strategy/race, strategy/simulate, predictions/race, health, shutdown)
 backend/app/models/schemas.py  Pydantic response contracts
 backend/app/data/openf1.py     OpenF1 client + cache
 backend/app/ml/features.py     weekend feature bundle (pace, long-run, grid, track history, form, weather)
 backend/app/ml/predictor.py    baseline pace-index, optional XGBoost blend (70/30), Monte-Carlo, predict_race
 backend/app/ml/review.py       loads the local season-review artifact (backtest) for GET /api/review/season
+backend/app/ml/strategy.py     race-strategy what-if engine (pure, no network): tyre fit, pit loss, traffic, simulate_strategy
 backend/app/ml/training.py     pure ML helpers: targets (DNS/DSQ rules), training-fold medians, nested selection, metrics, ship_decision
 backend/app/ml/artifacts/      local, gitignored: race_model.pkl (optional), eval_report.json (evaluation output), season_review_<year>.json (backtest)
 backend/scripts/ml_dataset.py  collects the per-season race dataset from OpenF1 into backend/cache/ml/ (network)
 backend/scripts/evaluate_model.py  offline LOSO + forward-chaining evaluation, writes eval_report.json
 backend/scripts/season_review.py  offline backtest of a finished season, writes season_review_<year>.json (refuses unless it reproduces eval_report.json)
+backend/scripts/evaluate_strategy.py  offline check of the strategy engine, writes strategy_eval_<year>.json
 backend/scripts/train_model.py  writes race_model.pkl only if the report verdict is ship
 backend/scripts/explore_f1.py  FastF1 exploration (not used at runtime)
 backend/tests/                 pytest suite (conftest blocks network access; test_ml_pipeline.py is offline)
-frontend/src/App.tsx           dashboard shell (tabs: qualifying / compare / review / predictions)
-frontend/src/components/       CircuitMap, ComparePanel, TelemetryCharts, ReviewPanel, PredictionsPanel, Leaderboard, Header, ErrorBoundary
+frontend/src/App.tsx           dashboard shell (tabs: qualifying / compare / review / strategy / predictions)
+frontend/src/components/       CircuitMap, ComparePanel, TelemetryCharts, ReviewPanel, StrategyPanel (+ strategy/), PredictionsPanel, Leaderboard, Header, ErrorBoundary
 frontend/src/services/api.ts   typed fetch client
 frontend/src/types/f1.ts       TS mirror of the backend schemas
 frontend/src/utils/            helpers with vitest tests (*.test.ts)
@@ -64,7 +66,7 @@ Running servers: `./run_dev.sh` (backend :8000, frontend :5173). It records its 
 
 - Python: type hints, `from __future__ import annotations` in ml modules, Google-style docstrings, module docstring per file, async OpenF1 access through `OpenF1Client` only (never raw httpx in routes).
 - API contract = `backend/app/models/schemas.py` + `frontend/src/types/f1.ts` + `frontend/src/services/api.ts`. **They change together, in the same change set.**
-- Frontend: function components + `memo`, Tailwind utility classes, existing dark "glass" motorsport look (`f1.*` colours, Titillium/Formula1 fonts). No new UI libraries without asking.
+- Frontend: function components + `memo`, Tailwind utility classes, existing dark "glass" motorsport look (`f1.*` colours, Anybody Expanded Black for the wordmark (italic) and driver acronyms (upright)). No new UI libraries without asking.
 - Commits: Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`), feature branches → PR into `main`.
 
 ## Data integrity (non-negotiable)

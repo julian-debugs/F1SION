@@ -378,3 +378,224 @@ export interface SeasonReview {
   summary: ReviewSummary;
   races: ReviewRace[];
 }
+
+/* ---------------------- Race-strategy simulator ---------------------- */
+/*
+ * Actual results = what happened; fitted model = estimates from that race's laps;
+ * hypothetical = a strategy nobody drove (never a result or a forecast).
+ */
+
+export type DryCompound = 'SOFT' | 'MEDIUM' | 'HARD';
+export type TyreCompound = DryCompound | 'INTERMEDIATE' | 'WET';
+export type DriverRaceStatus =
+  | 'classified'
+  | 'classified_retired'
+  | 'retired'
+  | 'dns'
+  | 'dsq'
+  | 'not_classified';
+
+/** Fitted model at one tyre age. */
+export interface StrategyCurvePoint {
+  /** Laps the set has completed before the lap */
+  age: number;
+  /** Lap time relative to a new reference-compound tyre (s) */
+  delta_s: number | null;
+  p10: number | null;
+  p90: number | null;
+  /** True beyond the oldest set observed in this race */
+  extrapolated: boolean;
+}
+
+/** Fitted model of one dry compound in this race. */
+export interface StrategyCompound {
+  compound: DryCompound;
+  /** False when the fit is too weak to simulate this compound */
+  usable: boolean;
+  reason: string | null;
+  /** The compound whose offset is defined as 0 */
+  is_reference: boolean;
+  offset_s: number | null;
+  offset_low: number | null;
+  offset_high: number | null;
+  degradation_s_per_lap: number | null;
+  degradation_low: number | null;
+  degradation_high: number | null;
+  clean_laps: number;
+  stints: number;
+  drivers: number;
+  max_observed_age: number;
+  max_allowed_age: number;
+  curve: StrategyCurvePoint[];
+}
+
+export interface StrategyFit {
+  laps_used: number;
+  lap_trend_s: number | null;
+  identifying_spread_laps: number | null;
+  residual_s: number | null;
+}
+
+/** Estimated race time lost by a normal stop: actual laps against fitted/reference laps (null = unknown). */
+export interface StrategyPitLoss {
+  green_s: number | null;
+  green_p10: number | null;
+  green_p90: number | null;
+  in_lap_share: number | null;
+  green_stops: number;
+  neutral_s: number | null;
+  neutral_stops: number;
+  /** 'assumed_share_of_green' marks an assumption, not a measurement */
+  neutral_source: 'measured' | 'assumed_share_of_green' | null;
+}
+
+/** Actual safety-car or virtual-safety-car period. */
+export interface StrategyNeutralisation {
+  type: 'SC' | 'VSC';
+  lap_start: number | null;
+  lap_end: number | null;
+  until_finish: boolean;
+}
+
+export interface StrategyAssumption {
+  key: string;
+  text: string;
+  value: number | string | null;
+  evidence: string;
+}
+
+/** One set of tyres, laps inclusive; actual or hypothetical depending on the parent field. */
+export interface StrategyStintInfo {
+  compound: TyreCompound;
+  lap_start: number;
+  lap_end: number;
+  tyre_age_at_start: number;
+}
+
+/** Actual tyre change. */
+export interface StrategyRealStop {
+  /** In-lap; the new set is used from the next lap */
+  lap: number;
+  /** neutral = under SC/VSC */
+  status: 'green' | 'neutral' | 'mixed';
+  compound: TyreCompound;
+  /** Estimate, not a timed value */
+  time_lost_s: number | null;
+}
+
+/** Order after one lap; actual or hypothetical depending on the parent field. */
+export interface StrategyLap {
+  lap: number;
+  position: number | null;
+  gap_to_leader_s: number | null;
+}
+
+/** What one driver actually did, and whether it can be edited. */
+export interface StrategyRaceDriver {
+  driver_number: number;
+  name_acronym: string | null;
+  full_name: string | null;
+  team_name: string | null;
+  team_colour: string | null;
+  real_position: number | null;
+  status: DriverRaceStatus;
+  laps_completed: number;
+  editable: boolean;
+  editable_reason: string | null;
+  note: string | null;
+  /** Empty when tyre data is unreliable (same for stops) */
+  stints: StrategyStintInfo[];
+  stops: StrategyRealStop[];
+  pit_lane_passages: number[];
+  /** Official result minus timing clock; inferred when the source is inferred_post_race_penalty */
+  time_correction_s: number | null;
+  time_correction_source: 'official_gap' | 'race_control' | 'inferred_post_race_penalty' | null;
+  /** Actual lap chart */
+  laps: StrategyLap[];
+}
+
+/** GET /api/strategy/race: actual data plus the model fitted to it. */
+export interface StrategyAnalysis {
+  session_key: number;
+  category: 'actual_result_with_fitted_model';
+  supported: boolean;
+  reason: string | null;
+  race_laps: number;
+  is_sprint_weekend: boolean;
+  neutralisations: StrategyNeutralisation[];
+  compounds: StrategyCompound[];
+  fit: StrategyFit;
+  pit_loss: StrategyPitLoss;
+  assumptions: StrategyAssumption[];
+  drivers: StrategyRaceDriver[];
+}
+
+/** One planned stop of a hypothetical strategy. */
+export interface StrategyStopInput {
+  /** In-lap; the new set is used from the next lap */
+  lap: number;
+  compound: DryCompound;
+}
+
+export interface StrategyChange {
+  driver_number: number;
+  start_compound: DryCompound;
+  stops: StrategyStopInput[];
+}
+
+/** One driver's hypothetical outcome next to the actual one. */
+export interface StrategyResultRow {
+  driver_number: number;
+  name_acronym: string | null;
+  status: DriverRaceStatus;
+  edited: boolean;
+  /** Hypothetical */
+  new_position: number | null;
+  /** Actual result */
+  real_position: number | null;
+  /** real - new; positive = places gained */
+  position_change: number | null;
+  position_p10: number | null;
+  position_p90: number | null;
+  /** Position changed but the real one is inside p10-p90; also false when unchanged */
+  within_uncertainty: boolean;
+  laps_completed: number;
+  real_laps_completed: number;
+  /** Null when lapped or unclassified */
+  gap_to_winner_s: number | null;
+  laps_down: number | null;
+  /** Negative = faster than the actual race; edited drivers only */
+  race_time_change_s: number | null;
+  race_time_change_p10: number | null;
+  race_time_change_p90: number | null;
+}
+
+export interface StrategyScenarioDriver {
+  driver_number: number;
+  name_acronym: string | null;
+  edited: boolean;
+  /** Hypothetical if edited, otherwise actual */
+  stints: StrategyStintInfo[];
+  /** Hypothetical lap chart */
+  laps: StrategyLap[];
+}
+
+export interface StrategyWarning {
+  /** tyre_age_extrapolated, estimated_lap or within_uncertainty */
+  code: string;
+  driver_number: number;
+  message: string;
+}
+
+/** POST /api/strategy/simulate: a hypothetical scenario. */
+export interface StrategySimulation {
+  session_key: number;
+  category: 'hypothetical_scenario';
+  race_laps: number;
+  changed: boolean;
+  /** Hypothetical classification, best first */
+  result: StrategyResultRow[];
+  drivers: StrategyScenarioDriver[];
+  warnings: StrategyWarning[];
+  simulations: number;
+}

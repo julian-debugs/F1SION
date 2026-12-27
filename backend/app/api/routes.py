@@ -5,9 +5,12 @@ telemetry curves, and machine learning prediction inference.
 """
 
 import asyncio
+import dataclasses
 import datetime
+import logging
 import os
 import signal
+from collections import OrderedDict
 from typing import Any, Optional
 
 import httpx
@@ -19,10 +22,11 @@ from app.config import (
     allowed_origins,
     shutdown_enabled,
 )
-from app.data.openf1 import OpenF1Client
+from app.data.openf1 import MISSING_END_ASSUMED, SESSION_END_BUFFER, OpenF1Client
 from app.ml.features import build_weekend_features, resolve_weekend
 from app.ml.predictor import predict_race
 from app.ml.review import load_review
+from app.ml.strategy import RaceModel, StrategyError, analyse_race, simulate_strategy
 from app.models.schemas import (
     DriverLapResponse,
     DriverResponse,
@@ -31,10 +35,14 @@ from app.models.schemas import (
     RacePredictionResponse,
     SeasonReviewResponse,
     SessionResponse,
+    StrategyAnalysisResponse,
+    StrategySimulateRequest,
+    StrategySimulationResponse,
     TrackLayoutResponse,
     TrajectoryResponse,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["F1SION"])
 client = OpenF1Client(cache_enabled=True)
 
@@ -496,6 +504,191 @@ async def get_season_review(
                 f"`cd backend && .venv/bin/python scripts/season_review.py --year {year}`."
             ),
         )
+
+
+# --- Race-strategy simulator ------------------------------------------------
+
+STRATEGY_YEAR = 2026
+RACE_CACHE_SIZE = 8
+OPENF1_CONCURRENCY = 2  # OpenF1 rate-limits bursts (429)
+_race_models: "OrderedDict[int, RaceModel]" = OrderedDict()
+# Only keys that passed _strategy_race get a lock, so this stays season-sized.
+_race_locks: dict[int, asyncio.Lock] = {}
+
+
+def _utcnow() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _parse_utc(value: Any) -> Optional[datetime.datetime]:
+    try:
+        parsed = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=datetime.timezone.utc)
+
+
+async def _strategy_race(session_key: int) -> tuple[dict[str, Any], bool]:
+    """Returns the finished race session and whether it was a sprint weekend.
+
+    Raises:
+        HTTPException: 404 when the session is not a finished, held 2026 Race.
+    """
+    sessions = await client.get_sessions(year=STRATEGY_YEAR)
+    session = next((s for s in sessions if s.get("session_key") == session_key), None)
+    if session is None:
+        detail = f"Session {session_key} is not a {STRATEGY_YEAR} session. Only {STRATEGY_YEAR} races can be simulated."
+    elif session.get("session_name") != "Race":
+        detail = (
+            f"Session {session_key} is a {session.get('session_name')} session. "
+            "Only Grand Prix races can be simulated."
+        )
+    elif session.get("is_cancelled"):
+        detail = "This race was cancelled, so there is nothing to simulate."
+    else:
+        end = _parse_utc(session.get("date_end"))
+        start = _parse_utc(session.get("date_start"))
+        if end is None and start is not None:
+            end = start + MISSING_END_ASSUMED
+        if end is not None and _utcnow() >= end + SESSION_END_BUFFER:
+            sprint = any(
+                s.get("meeting_key") == session.get("meeting_key") and s.get("session_name") == "Sprint"
+                for s in sessions
+            )
+            return session, sprint
+        detail = "This race has not finished yet."
+    raise HTTPException(status_code=404, detail=detail)
+
+
+async def _fetch_race_data(session_key: int) -> dict[str, list[dict[str, Any]]]:
+    """Fetches the lists of one race. An OpenF1 404 yields an empty list."""
+    limit = asyncio.Semaphore(OPENF1_CONCURRENCY)  # per call: binds to the running loop
+
+    async def fetch(method: Any) -> list[dict[str, Any]]:
+        async with limit:
+            try:
+                return await method(session_key)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404:
+                    return []
+                raise
+
+    methods = {
+        "laps": client.get_laps,
+        "stints": client.get_stints,
+        "pit": client.get_pit,
+        "race_control": client.get_race_control,
+        "results": client.get_results,
+        "drivers": client.get_drivers,
+    }
+    rows = await asyncio.gather(*(fetch(m) for m in methods.values()))
+    return dict(zip(methods, rows))
+
+
+def _without_data(model: RaceModel, missing: list[str]) -> RaceModel:
+    """Marks a model built from incomplete data as not simulatable."""
+    reason = f"OpenF1 has no {', '.join(missing)} data for this race yet. Please try again later."
+    drivers = [
+        {**d, "editable": False, "editable_reason": reason, "note": None} for d in model.public["drivers"]
+    ]
+    public = {**model.public, "supported": False, "reason": reason, "drivers": drivers}
+    return dataclasses.replace(model, public=public, supported=False, reason=reason)
+
+
+async def _race_model(session_key: int) -> RaceModel:
+    """Returns the analysed race, fitted at most once while it stays cached."""
+    session, sprint = await _strategy_race(session_key)
+    async with _race_locks.setdefault(session_key, asyncio.Lock()):
+        model = _race_models.get(session_key)
+        if model is not None:
+            _race_models.move_to_end(session_key)
+            return model
+        data = await _fetch_race_data(session_key)
+        if not data["results"]:
+            raise HTTPException(
+                status_code=404, detail="OpenF1 has no official result for this race yet."
+            )
+        model = await asyncio.to_thread(
+            analyse_race,
+            **data,
+            is_sprint_weekend=sprint,
+            circuit=session.get("circuit_short_name"),
+        )
+        missing = [name.replace("_", " ") for name, rows in data.items() if not rows]
+        if missing:
+            return _without_data(model, missing)  # provisional: never cached
+        _race_models[session_key] = model
+        while len(_race_models) > RACE_CACHE_SIZE:
+            _race_models.popitem(last=False)
+        return model
+
+
+def _strategy_error(exc: Exception) -> HTTPException:
+    """Maps failures of the strategy endpoints without leaking internals."""
+    if isinstance(exc, StrategyError):
+        return HTTPException(status_code=422, detail=str(exc))
+    if isinstance(exc, httpx.HTTPError):
+        return HTTPException(
+            status_code=502,
+            detail="OpenF1 is temporarily unavailable or rate-limiting; please retry shortly.",
+        )
+    logger.exception("Strategy request failed", exc_info=exc)
+    return HTTPException(status_code=500, detail="The strategy simulator failed on this race.")
+
+
+def _analysis_payload(session_key: int, model: RaceModel) -> dict[str, Any]:
+    """Response body built from a copy; the cached model is never mutated."""
+    public = model.to_dict()
+    drivers = [
+        {**d, "team_colour": _hex_colour(d["team_colour"], "") or None} for d in public["drivers"]
+    ]
+    return {**public, "session_key": session_key, "drivers": drivers}
+
+
+@router.get(
+    "/strategy/race",
+    response_model=StrategyAnalysisResponse,
+    summary="Analyse a race for strategy simulation",
+    description=(
+        "Actual stints, stops, safety cars and lap chart of a finished 2026 Grand Prix "
+        "together with the tyre and pit-loss model fitted to it. Races the model cannot "
+        "handle return 200 with supported=false and a reason."
+    ),
+)
+async def get_strategy_race(
+    session_key: int = Query(..., ge=1, description="session_key of a finished 2026 Race"),
+) -> StrategyAnalysisResponse:
+    """Serves the cached race analysis."""
+    try:
+        model = await _race_model(session_key)
+        return StrategyAnalysisResponse(**_analysis_payload(session_key, model))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _strategy_error(exc) from exc
+
+
+@router.post(
+    "/strategy/simulate",
+    response_model=StrategySimulationResponse,
+    summary="Simulate hypothetical pit strategies",
+    description=(
+        "Replays a finished 2026 Grand Prix with new tyre strategies for any number of "
+        "drivers. The response is a hypothetical scenario, not a result or a forecast. "
+        "Strategies that cannot be simulated return 422 with a readable message."
+    ),
+)
+async def post_strategy_simulate(request: StrategySimulateRequest) -> StrategySimulationResponse:
+    """Runs one what-if scenario."""
+    try:
+        model = await _race_model(request.session_key)
+        changes = [c.model_dump() for c in request.changes]
+        result = await asyncio.to_thread(simulate_strategy, model, changes)
+        return StrategySimulationResponse(session_key=request.session_key, **result)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _strategy_error(exc) from exc
 
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
