@@ -43,6 +43,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.data.openf1 import CACHE_DIR  # noqa: E402
 from app.ml.strategy import (  # noqa: E402
     DRY_COMPOUNDS,
+    PASS_RANGE_S,
+    PASS_RATE,
     CleanLaps,
     MIN_COMPOUND_LAPS,
     RaceModel,
@@ -122,17 +124,21 @@ class Score:
     total: dict[str, list[float]] = field(default_factory=lambda: {n: [] for n in NAMES})
     within: dict[str, list[float]] = field(default_factory=lambda: {n: [] for n in NAMES})
     steps: dict[str, list[float]] = field(default_factory=lambda: {n: [] for n in NAMES})
+    by_compound: dict[str, list[float]] = field(default_factory=dict)
     better: int = 0
     tested: int = 0
     skipped: int = 0
 
-    def add(self, residuals: dict[str, np.ndarray], stints: np.ndarray) -> None:
+    def add(self, residuals: dict[str, np.ndarray], stints: np.ndarray, compounds: np.ndarray) -> None:
         """Adds one driver. Every model gets that driver's level for free."""
         error = {}
         for name, raw in residuals.items():
             res = raw - np.median(raw)
             error[name] = float(np.abs(res).mean())
             self.total[name] += np.abs(res).tolist()
+            if name == "model":
+                for c in np.unique(compounds):
+                    self.by_compound.setdefault(str(c), []).extend(np.abs(res[compounds == c]).tolist())
             groups = [res[stints == s] for s in np.unique(stints)]
             for part in groups:
                 self.within[name] += np.abs(part - np.median(part)).tolist()
@@ -153,6 +159,7 @@ class Score:
             "drivers_tested": self.tested, "drivers_skipped": self.skipped, "drivers_better_than_refit_trend": self.better,
             "laps": len(self.total["model"]),
             "mae_s_per_lap": mean(self.total), "within_stint_mae": mean(self.within), "stint_step_mae": mean(self.steps),
+            "model_mae_by_compound": {c: round(float(np.mean(v)), 3) for c, v in self.by_compound.items()},
             "beats_reference": bool(np.mean(self.total["model"]) < np.mean(self.total["refit_trend"])),
         }
 
@@ -196,6 +203,7 @@ def holdout(model: RaceModel) -> dict[str, Any]:
                     "refit_trend": y[test] - data.lap[test] * beta_plain[trend],
                 },
                 data.stint[test],
+                data.compound[test],
             )
     return {k: v.summary() for k, v in scores.items()}
 
@@ -203,7 +211,7 @@ def holdout(model: RaceModel) -> dict[str, Any]:
 def passes(model: RaceModel) -> tuple[list[float], list[bool]]:
     """Real chances to pass: modelled pace advantage and whether it happened.
 
-    A chance is a green lap started less than 1.2 s behind a car, neither of
+    A chance is a green lap started less than ``PASS_RANGE_S`` behind a car, neither of
     them pitting, the car ahead not in trouble.
     """
     cross = model.crossing
@@ -222,7 +230,7 @@ def passes(model: RaceModel) -> tuple[list[float], list[bool]]:
     for n in range(3, cross.shape[1]):
         with np.errstate(invalid="ignore"):
             gap = cross[:, None, n - 1] - cross[None, :, n - 1]
-            ok = (gap > 0) & (gap < 1.2)
+            ok = (gap > 0) & (gap < PASS_RANGE_S)
         for d, c in np.argwhere(ok):
             faster = pace[c, n] - pace[d, n]
             if pit[d, n] or pit[c, n] or model.neutral[d, n] or model.trouble[c, n]:
@@ -251,6 +259,91 @@ def pooled(rows: list[dict[str, Any]], scope: str) -> dict[str, Any]:
     }
 
 
+def pass_table(advantage: np.ndarray, happened: np.ndarray) -> list[dict[str, Any]]:
+    """Pass rate per bin of modelled pace advantage."""
+    table = []
+    for lo, hi in zip(ADVANTAGE_BINS, ADVANTAGE_BINS[1:]):
+        hit = (advantage >= lo) & (advantage < hi)
+        table.append(
+            {
+                "from": lo, "to": hi, "chances": int(hit.sum()), "passes": int(happened[hit].sum()),
+                "mean_advantage": round(float(advantage[hit].mean()), 2) if hit.any() else None,
+                "pass_rate": round(float(happened[hit].mean()), 3) if hit.any() else None,
+            }
+        )
+    return table
+
+
+def curve(table: list[dict[str, Any]]) -> tuple[list[float], list[float]]:
+    """Table as a non-decreasing curve (pool adjacent violators)."""
+    blocks: list[list[float]] = []  # [rate, weight, bins]
+    used = [b for b in table if b["chances"]]
+    for b in used:
+        blocks.append([b["pass_rate"], b["chances"], 1])
+        while len(blocks) > 1 and blocks[-2][0] > blocks[-1][0]:
+            rate, weight, bins = blocks.pop()
+            last = blocks[-1]
+            blocks[-1] = [(last[0] * last[1] + rate * weight) / (last[1] + weight), last[1] + weight, last[2] + bins]
+    return [b["mean_advantage"] for b in used], [b[0] for b in blocks for _ in range(int(b[2]))]
+
+
+def check_passes(chances: dict[str, tuple[list[float], list[bool]]]) -> dict[str, Any]:
+    """Pass-rate table, its stored copy and its leave-one-race-out stability.
+
+    Every race is also predicted by the table of the other races. ``log_loss``
+    compares that with the plain pass rate of those other races.
+    """
+    data = {k: (np.array(a, dtype=float), np.array(h, dtype=bool)) for k, (a, h) in chances.items()}
+    everything = [np.concatenate([v[i] for v in data.values()]) for i in range(2)]
+    table = pass_table(*everything)
+    x, rate = curve(table)
+    folds, losses, plain = [], [], []
+    per_race = []
+    for name, (adv, hap) in data.items():
+        rest = [np.concatenate([v[i] for k, v in data.items() if k != name]) for i in range(2)]
+        fold = pass_table(*rest)
+        folds.append(fold)
+        p = np.clip(np.interp(adv, *curve(fold)), 1e-3, 1 - 1e-3)
+        base = float(rest[1].mean())
+        losses += (-np.where(hap, np.log(p), np.log(1 - p))).tolist()
+        plain += (-np.where(hap, np.log(base), np.log(1 - base))).tolist()
+        per_race.append({"circuit": name, "chances": len(adv), "passes": int(hap.sum()), "predicted_passes": round(float(p.sum()), 1)})
+    for k, row in enumerate(table):
+        rates = [f[k]["pass_rate"] for f in folds if f[k]["pass_rate"] is not None]
+        row["leave_one_race_out_min"], row["leave_one_race_out_max"] = min(rates), max(rates)
+    stored = [tuple(p) for p in PASS_RATE]
+    measured = [(a, round(r, 3)) for a, r in zip(x, rate)]
+    return {
+        "bins": table, "stored_table_is_current": stored == measured, "measured_table": measured,
+        "log_loss": round(float(np.mean(losses)), 4), "log_loss_constant_rate": round(float(np.mean(plain)), 4),
+        "left_out_races": per_race,
+    }
+
+
+def verdict(rows: list[dict[str, Any]], overall: dict[str, Any]) -> str:
+    """Pass or STOP on the scored scope, plus what the wider scope shows."""
+    scope, wide = overall["supported_in_scope"], overall["supported_every_lap"]
+    ok = scope["races"] > 0 and scope["mae_s_per_lap"]["model"] < scope["mae_s_per_lap"]["refit_trend"] and all(r["identity"] for r in rows)
+    text = (
+        f"PASS on compounds the simulator allows ({scope['mae_s_per_lap']['model']} against {scope['mae_s_per_lap']['refit_trend']} s/lap)."
+        if ok else "STOP: the tyre model does not beat the reference or identity fails."
+    )
+    if not wide["races"] or wide["mae_s_per_lap"]["model"] <= wide["mae_s_per_lap"]["refit_trend"]:
+        return text
+    text += f" Scored on every clean lap the pooled model LOSES ({wide['mae_s_per_lap']['model']} against {wide['mae_s_per_lap']['refit_trend']} s/lap)."
+    # Name a cause only if removing that race really turns the result.
+    worst = max((r for r in rows if r["holdout"]["every_lap"]), key=lambda r: r["holdout"]["every_lap"]["mae_s_per_lap"]["model"])
+    errors = worst["holdout"]["every_lap"]["model_mae_by_compound"]
+    refused = [c["compound"] for c in worst["compounds"] if not c["usable"] and c["compound"] in errors]
+    rest = pooled([r for r in rows if r is not worst], "every_lap")
+    if refused and rest["mae_s_per_lap"]["model"] < rest["mae_s_per_lap"]["refit_trend"]:
+        text += (
+            f" The cause is one compound the simulator refuses: {', '.join(refused)} at {worst['circuit']}. Without that race every lap"
+            f" scores {rest['mae_s_per_lap']['model']} against {rest['mae_s_per_lap']['refit_trend']} s/lap."
+        )
+    return text
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--year", type=int, default=2026)
@@ -258,7 +351,7 @@ def main() -> None:
     begin = time.time()
     sessions = read(f"sessions_year={year}")
     races = [s for s in sessions if s["session_name"] == "Race" and not s.get("is_cancelled")]
-    rows, advantage, happened, ratios = [], [], [], []
+    rows, chances, ratios = [], {}, []
     for s in sorted(races, key=lambda r: r["date_start"]):
         model = load_race(s, sessions)
         row = {
@@ -271,9 +364,7 @@ def main() -> None:
         }
         rows.append(row)
         if model.supported:
-            a, h = passes(model)
-            advantage += a
-            happened += h
+            chances[row["circuit"]] = passes(model)
             if model.pit_loss["neutral_source"] == "measured":
                 ratios.append(model.pit_loss["neutral_s"] / model.pit_loss["green_s"])
         print(f"{row['circuit']:<20} {'OK' if model.supported else 'NO: ' + model.reason[:100]}  identity={row['identity']} editable={row['editable_drivers']}")
@@ -287,26 +378,19 @@ def main() -> None:
             print("   rule table refuses a real strategy:", text)
 
     supported = [r for r in rows if r["supported"]]
-    adv, hap = np.array(advantage), np.array(happened, dtype=bool)
-    bins = []
-    for lo, hi in zip(ADVANTAGE_BINS, ADVANTAGE_BINS[1:]):
-        hit = (adv >= lo) & (adv < hi)
-        bins.append({"from": lo, "to": hi, "chances": int(hit.sum()), "pass_rate": round(float(hap[hit].mean()), 3) if hit.any() else None})
     overall = {f"{name}_{scope}": pooled(part, scope) for name, part in (("supported", supported), ("all", rows)) for scope in ("in_scope", "every_lap")}
-    ref = overall["supported_in_scope"]
-    passed = bool(supported) and ref["mae_s_per_lap"]["model"] < ref["mae_s_per_lap"]["refit_trend"] and all(r["identity"] for r in supported)
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(), "year": year,
-        "verdict": "pass" if passed else "STOP: the tyre model does not beat the reference or identity fails",
+        "verdict": verdict(supported, overall),
         "races": len(rows), "supported": len(supported), "overall": overall,
-        "pass_rate_by_pace_advantage": bins,
+        "overtaking": check_passes(chances),
         "neutral_loss_ratio_median": round(float(np.median(ratios)), 3) if ratios else None,
         "race_rows": rows,
     }
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
     path = ARTIFACT_DIR / f"strategy_eval_{year}.json"
     path.write_text(json.dumps(report, indent=1), encoding="utf-8")
-    print(json.dumps({k: report[k] for k in ("verdict", "races", "supported", "overall", "pass_rate_by_pace_advantage", "neutral_loss_ratio_median")}, indent=1))
+    print(json.dumps({k: report[k] for k in ("verdict", "races", "supported", "overall", "overtaking", "neutral_loss_ratio_median")}, indent=1))
     print(f"{path} written in {time.time() - begin:.0f} s")
 
 

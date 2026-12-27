@@ -186,9 +186,11 @@ def test_same_input_gives_same_output(dry: strategy.RaceModel) -> None:
 # --- Tyres and stops ---------------------------------------------------------
 
 
-def test_removed_stop_gives_back_its_loss_and_costs_tyre_life(dry: strategy.RaceModel) -> None:
+def test_removed_stop_gives_back_its_loss_and_costs_tyre_life(dry: strategy.RaceModel, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(strategy, "PASS_RATE", ((0.0, 1.0), (1.0, 1.0)))
+    monkeypatch.setattr(strategy, "PASS_RANGE_S", np.inf)
     # 12/32 two-stop against a 24 one-stop, traffic switched off.
-    out = simulate_strategy(dry, [change(1, "MEDIUM", (24, "HARD"))], overtake_advantage_s=-99)
+    out = simulate_strategy(dry, [change(1, "MEDIUM", (24, "HARD"))])
     laps = np.arange(1, LAPS + 1)
 
     def tyre_time(plan: list[tuple[str, int, int]]) -> float:
@@ -262,9 +264,9 @@ def test_stop_removed_before_safety_car_gains_less() -> None:
             row = sorted(d["laps"][39]["gap_to_leader_s"] for d in out["drivers"])
             place = row.index(new_laps[39]["gap_to_leader_s"])
             assert place > 0 and row[place] - row[place - 1] <= 0.51
-    # Tyre wear and traffic eat most of the saved stop; the SC takes the rest.
-    assert gained[False] > 3
-    assert abs(gained[True]) < 0.5
+    # Without the SC the lead stays, behind it only a place in the queue is left.
+    assert gained[False] > 5
+    assert abs(gained[True]) < 1
 
 
 def test_race_ending_under_safety_car_keeps_identity() -> None:
@@ -281,21 +283,56 @@ def test_race_ending_under_safety_car_keeps_identity() -> None:
 # --- Traffic and flag --------------------------------------------------------
 
 
-def test_no_pass_without_enough_pace(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(strategy, "OVERTAKE_SPREAD_S", 0.0)
+def test_pass_chance_grows_with_pace() -> None:
+    grid = strategy.pass_probability(np.linspace(-5, 5, 101))
+    assert np.all(np.diff(grid) >= 0) and grid[0] > 0 and grid[-1] < 1
+
+
+def laps_behind(gain: float, monkeypatch: pytest.MonkeyPatch) -> int:
+    """Laps car 50 (``gain`` s/lap quicker) spends behind car 51 after losing its place.
+
+    Both really stop on lap 20. Stopping two laps later, car 50 loses about 2.5 s
+    to the fresh tyres of car 51. The grid gap is set so that it rejoins just behind.
+    """
+    # Real passes of these two synthetic cars must not open the way.
+    monkeypatch.setattr(strategy, "_real_passes", lambda real, pit, n: np.zeros((n + 1, len(real), len(real)), dtype=bool))
+    race = standard_race()
+    race.car(51, -3.0, [("MEDIUM", 20), ("HARD", LAPS)], grid=0.0, noise=0.0)
+    race.car(50, -3.0 - gain, [("MEDIUM", 20), ("HARD", LAPS)], grid=23 * gain - 1.9, noise=0.0)
+    race.classify()
+    out = simulate_strategy(race.model(), [change(50, "MEDIUM", (22, "HARD"))])
+    rows = {d["driver_number"]: d["laps"] for d in out["drivers"]}
+    behind = [a["gap_to_leader_s"] > b["gap_to_leader_s"] for a, b in zip(rows[50], rows[51])]
+    assert behind[23]  # out-lap done, place lost
+    return behind[23:].index(False) if False in behind[23:] else LAPS
+
+
+def test_small_advantage_passes_after_several_laps(monkeypatch: pytest.MonkeyPatch) -> None:
+    small, large = laps_behind(0.5, monkeypatch), laps_behind(1.0, monkeypatch)
+    assert 3 <= small <= 8
+    assert large < small
+
+
+def test_equal_pace_does_not_pass_quickly(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert laps_behind(0.0, monkeypatch) >= 8
+
+
+def test_nominal_pass_needs_the_accumulated_chance(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(strategy, "PASS_RATE", ((0.0, 0.0), (10.0, 0.0)))
     race = standard_race()
     race.car(50, -3.0, [("MEDIUM", 20), ("HARD", LAPS)], grid=-3.0, noise=0.0)
     race.car(51, -2.7, [("MEDIUM", 20), ("HARD", LAPS)], grid=-1.0, noise=0.0)
     race.classify()
     model = race.model()
     edit = [change(50, "MEDIUM", (18, "HARD"), (36, "HARD"))]
-    held = simulate_strategy(model, edit, overtake_advantage_s=50.0)
-    free = simulate_strategy(model, edit, overtake_advantage_s=0.0)
-    gap = [l["gap_to_leader_s"] for l in next(d for d in held["drivers"] if d["driver_number"] == 50)["laps"]]
+    held = simulate_strategy(model, edit)
+    monkeypatch.setattr(strategy, "PASS_RATE", ((0.0, 1.0), (10.0, 1.0)))
+    free = simulate_strategy(model, edit)
+    gap = next(d for d in held["drivers"] if d["driver_number"] == 50)["laps"][-1]["gap_to_leader_s"]
     assert result(held, 50)["new_position"] == 2
-    assert result(free, 50)["race_time_change_s"] < result(held, 50)["race_time_change_s"]
+    assert gap == pytest.approx(strategy.FOLLOWING_GAP_S, abs=0.01)
     assert result(free, 50)["new_position"] == 1
-    assert gap[-1] == pytest.approx(strategy.FOLLOWING_GAP_S, abs=0.01)
+    assert result(free, 50)["race_time_change_s"] < result(held, 50)["race_time_change_s"]
 
 
 def test_new_winner_changes_the_laps_of_lapped_cars() -> None:
@@ -369,6 +406,16 @@ def test_sprint_allocation_and_refitted_set() -> None:
         strategy.check_rules("X", four, False, None)
     reused = [strategy.Stint("HARD", 1, 1, 0), strategy.Stint("MEDIUM", 2, 2, 0), strategy.Stint("HARD", 3, 20, 0), strategy.Stint("HARD", 21, 50, 1)]
     strategy.check_rules("X", reused, False, None)
+
+
+def test_pit_loss_always_has_every_key(dry: strategy.RaceModel) -> None:
+    race = Race()
+    for i in range(6):
+        race.car(i + 1, 0.3 * i, [("MEDIUM", LAPS)], grid=0.3 * i)
+    race.classify()
+    empty = race.model().to_dict()["pit_loss"]
+    assert set(empty) == set(dry.to_dict()["pit_loss"])
+    assert empty["green_s"] is empty["green_p10"] is empty["green_p90"] is empty["in_lap_share"] is None
 
 
 def refuse(model: strategy.RaceModel, text: str) -> None:

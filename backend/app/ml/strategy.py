@@ -61,8 +61,17 @@ STRATEGY_SEED = 2026  # fixed on purpose: reproducible responses
 MAX_AGE_OVERRUN = 1.25  # refuse beyond 125 % of the oldest observed set
 
 # --- Assumptions -------------------------------------------------------------
-OVERTAKE_ADVANTAGE_S = 0.8  # s/lap; no evidence either way
-OVERTAKE_SPREAD_S = 0.4  # draws use 0.4-1.2 s/lap, so the guess shows in the range
+# Chance per green lap to pass a car less than PASS_RANGE_S ahead, against the
+# modelled pace advantage (s/lap): (mean advantage of the bin, pass rate).
+# Source: scripts/evaluate_strategy.py on the supported 2026 dry races, which
+# also checks this constant and its leave-one-race-out versions. One average
+# over all circuits, measured on the same races that are simulated.
+PASS_RATE = (
+    (-1.49, 0.011), (-0.58, 0.013), (-0.16, 0.037), (0.16, 0.073),
+    (0.59, 0.193), (0.96, 0.329), (1.45, 0.605), (2.31, 0.796),
+)
+PASS_RANGE_S = 1.2
+PASS_LEVEL = 0.5  # nominal run: passed once the accumulated chance gets here
 FOLLOWING_GAP_S = 0.8  # cached 2026 data, circuit medians 0.66-0.92 s
 SC_QUEUE_GAP_S = 0.5  # three measured restarts: 0.38, 0.45, 0.53 s
 QUEUE_FORMED_GAP_S = 3.0  # median gap below this: the SC queue has formed
@@ -655,7 +664,10 @@ def _measure_pit_loss(
         if stop.status == "neutral" and usual:
             samples["neutral"].append((stop.loss_in, stop.loss_out))
     green, slow_s = _normal_stops(samples["green"]), _normal_stops(samples["neutral"])
-    out: dict[str, Any] = {"green_s": None, "green_stops": len(green), "neutral_s": None, "neutral_stops": len(slow_s), "neutral_source": None}
+    out: dict[str, Any] = {
+        "green_s": None, "green_stops": len(green), "neutral_s": None, "neutral_stops": len(slow_s), "neutral_source": None,
+        "green_p10": None, "green_p90": None, "in_lap_share": None,
+    }
     arrays: dict[str, np.ndarray] = {}
     if len(green) >= MIN_GREEN_STOPS:
         out["green_s"] = _r(np.median(green))
@@ -687,13 +699,23 @@ def _normal_stops(parts: list[tuple[float, float]]) -> np.ndarray:
     return total[np.abs(total - np.median(total)) <= NORMAL_LOSS_BAND_S] if len(total) else total
 
 
+def pass_probability(advantage: np.ndarray) -> np.ndarray:
+    """Chance per lap to pass a car in range, constant beyond the outer bins."""
+    x, rate = zip(*PASS_RATE)
+    return np.interp(advantage, x, rate)
+
+
+def _percent(advantage: float) -> str:
+    return f"{100 * float(pass_probability(np.array(advantage))):.0f}%"
+
+
 def _assumptions(pit_loss: dict[str, Any], sprint: bool, circuit: Optional[str]) -> list[dict[str, Any]]:
     """Every constant and simplification a user should know about."""
     sets = SET_ALLOCATION["sprint" if sprint else "standard"]
     rows = [
         ("rivals", "Rivals do not react. Safety cars and incidents stay as they happened.", None, "simplification"),
         ("rivals_not_held_up", "An unchanged car is never held up by a changed one. This works against changed cars that rely on track position.", None, "simplification"),
-        ("overtaking", "Pace advantage needed to pass a car that was not passed in reality (s/lap). The position range varies it by 0.4 either way.", OVERTAKE_ADVANTAGE_S, "none"),
+        ("overtaking", f"A car that was not passed in reality can be passed with a chance per lap that grows with the pace advantage: {_percent(0.0)} at equal pace, {_percent(0.5)} at 0.5 s/lap, {_percent(1.0)} at 1.0 s/lap. This is one average over the supported 2026 dry races, not specific to this circuit, and it was measured on the same races that are simulated here.", None, "measured"),
         ("following_gap", "Gap kept behind a car that cannot be passed (s).", FOLLOWING_GAP_S, "cached 2026 races, circuit medians 0.66-0.92 s"),
         ("sc_queue_gap", "Gap to the car ahead in the safety-car queue (s).", SC_QUEUE_GAP_S, "3 measured restarts"),
         ("vsc", "Gaps under a virtual safety car are kept. This is approximate.", None, "simplification"),
@@ -1107,16 +1129,13 @@ def _queue_laps(model: RaceModel, w: Window, pit: np.ndarray) -> np.ndarray:
     return formed
 
 
-def simulate_strategy(
-    model: RaceModel, changes: list[dict[str, Any]], *, overtake_advantage_s: float = OVERTAKE_ADVANTAGE_S
-) -> dict[str, Any]:
+def simulate_strategy(model: RaceModel, changes: list[dict[str, Any]]) -> dict[str, Any]:
     """Simulates new strategies for any number of drivers of one race.
 
     Args:
         model: Result of :func:`analyse_race`.
         changes: ``{driver_number, start_compound, stops: [{lap, compound}]}``
             per edited driver; ``lap`` is the in-lap, ``compound`` the new set.
-        overtake_advantage_s: Pace advantage needed for a new pass (s/lap).
 
     Returns:
         JSON-serialisable hypothetical result, see ``docs/strategy-model.md``.
@@ -1153,7 +1172,7 @@ def simulate_strategy(
                     tyre_pace[:, i, n] = (model.pace[:, i] + off)[:, None] + deg[:, None] * (s.age_at_start + n - s.lap_start)
 
     if active:
-        _run(model, active, cross, pit, in_lap, tyre_pace, overtake_advantage_s)
+        _run(model, active, cross, pit, in_lap, tyre_pace)
 
     # --- Chequered flag and ranking --------------------------------------
     lap_counts = np.array([c.laps for c in model.cars], dtype=int)
@@ -1226,7 +1245,6 @@ def simulate_strategy(
         "category": CATEGORY,
         "race_laps": n_laps,
         "changed": bool(active),
-        "overtake_advantage_s": overtake_advantage_s,
         "result": rows,
         "drivers": [
             {
@@ -1243,7 +1261,7 @@ def simulate_strategy(
 
 def _run(
     model: RaceModel, plans: list[Plan], cross: np.ndarray, pit: np.ndarray, in_lap: np.ndarray,
-    tyre_pace: np.ndarray, advantage: float,
+    tyre_pace: np.ndarray,
 ) -> None:
     """Drives the edited cars lap by lap, all draws at once (updates ``cross``)."""
     draws, n_laps = cross.shape[0], model.race_laps
@@ -1270,8 +1288,11 @@ def _run(
     status = np.zeros((draws, len(plans)), dtype=bool)  # stop happened under SC/VSC
     exposure = np.zeros((draws, len(plans)))
     queued = np.zeros((draws, len(plans), len(model.windows)), dtype=bool)  # place in the SC queue is fixed
-    needed = advantage + rng.uniform(-OVERTAKE_SPREAD_S, OVERTAKE_SPREAD_S, draws)
-    needed[0] = advantage
+    # Per edited car and rival: chance of not having passed yet, and the level the
+    # accumulated chance must reach. Uniform levels turn it into a random pass.
+    unpassed = np.ones((draws, len(plans), len(model.cars)))
+    level = rng.uniform(size=unpassed.shape)
+    level[0] = PASS_LEVEL
 
     for n in range(1, n_laps + 1):
         previous = cross[:, :, n - 1]
@@ -1318,8 +1339,12 @@ def _run(
                     raw = lap_time[:, n][None, :] - (tent - own_prev)[:, None]
                     faster = np.where(np.isfinite(faster), faster, raw)
                     free = pit[:, n][None, :] | (really_passed[n][d] & ~sc_lap[d, n][:, None])
-                    racing = ~model.neutral[d, n]
-                    free = free | ((faster >= needed[:, None]) | model.trouble[:, n][None, :]) & racing[:, None]
+                    racing = (~model.neutral[d, n] & ~pit[d, n])[:, None]
+                    in_range = ahead & (own_prev[:, None] - previous < PASS_RANGE_S)
+                    chance = np.where(in_range & racing & ~pit[:, n][None, :], pass_probability(faster), 0.0)
+                    left = np.where(in_range, unpassed[row, m] * (1 - np.nan_to_num(chance)), 1.0)
+                    unpassed[row, m] = left
+                    free = free | ((1 - left >= level[row, m]) & in_range | model.trouble[:, n][None, :]) & racing
                     need = np.where(gap_real > 0, np.minimum(FOLLOWING_GAP_S, gap_real), FOLLOWING_GAP_S)
                     blocks = ahead & ~free
                     wall = np.where(blocks, now + need, -np.inf).max(axis=1)
