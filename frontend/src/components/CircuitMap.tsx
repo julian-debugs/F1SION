@@ -1142,7 +1142,7 @@ export const CircuitMap: React.FC<CircuitMapProps> = ({
             <div>
               <div
                 ref={speedKmhRef}
-                className="text-[46px] font-bold leading-none text-white"
+                className="min-w-[3ch] text-[46px] font-bold leading-none text-white"
                 style={{
                   fontFamily: 'Formula1-Display-Bold, sans-serif',
                   textShadow: '0 2px 14px rgba(0,0,0,0.85), 0 0 3px rgba(0,0,0,0.9)',
