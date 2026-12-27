@@ -18,6 +18,7 @@ An F1 analytics, prediction and simulation platform built on [OpenF1](https://op
 | 🏎️ **Qualifying** | Fastest laps replayed on the circuit with live sector timing and speed |
 | 👻 **Compare** | Two drivers, one lap: delta, speed, throttle, brake, gear and ghost cars |
 | 🕰️ **Review** | The 2026 season replayed: what a model trained on earlier seasons predicted, next to the official results |
+| 🛞 **Strategy** | Hypothetical re-runs of 2026 races with changed tyre and pit strategies, with the actual race as the anchor |
 | 🔮 **Predictions** | Pace-index baseline, optional XGBoost blend and 4,000 Monte-Carlo races |
 
 ---
@@ -183,12 +184,21 @@ The Review tab replays a finished season: for every Grand Prix, the order a mode
 
 The script refuses to write unless it reproduces the numbers in `eval_report.json`. A fresh clone has no review file, and the tab then shows this command. Method and limits: [docs/ml-model.md](docs/ml-model.md), section 9.1.
 
+---
+
+## 🛞 Strategy simulator
+
+For a finished 2026 Grand Prix, the simulator re-runs the race with a different tyre sequence or number of stops for chosen drivers, keeping everything else as it happened. Tyre degradation comes from the race's own laps, pit loss from its stops, and overtaking from measured 2026 passes. The output is a **hypothetical scenario**, not a result or a forecast. Unchanged strategies reproduce the official order. The tyre model was validated on allowed compounds only; finishing positions were not validated. In the **Strategy** tab you pick a race, drag pit stops and swap compounds for any number of drivers, and compare the hypothetical order with the actual result.
+
+Method, rule sources, validation, limitations and the evaluation command: [docs/strategy-model.md](docs/strategy-model.md).
+
 ## 🔌 API behaviour
 
 Contract source: `backend/app/models/schemas.py`, `backend/app/api/routes.py`, mirrored in `frontend/src/types/f1.ts`.
 
 - `GET /api/sessions` returns `is_cancelled` (`boolean | null`) on every session. Cancelled weekends are hidden in the UI.
 - `GET /api/sessions/{session_key}/drivers/{driver_number}/telemetry` returns the raw `car_data` samples of the driver's fastest lap (about 3.7 Hz, not interpolated; `brake` is on/off), with `lap_number`, `lap_duration` and `classified_best` from the official classification. The Compare tab warns when the two times differ, which can mean the lap was deleted. It aligns the two laps by distance integrated from speed, so distance and the delta within the lap are approximate (within 0.1 s of the official sector gaps in the three 2026 qualifyings checked); the delta at the finish equals the lap time gap.
+- `GET /api/strategy/race?session_key=` returns the actual race (stints, stops, safety cars, lap chart) and the tyre and pit-loss model fitted to it. Races the model cannot handle return 200 with `supported=false` and a reason. `POST /api/strategy/simulate` takes a `session_key` and per-driver strategy changes and returns a hypothetical classification with ranges (`category: hypothetical_scenario`). It answers 422 with a readable reason for a strategy that cannot be simulated. Contract and error codes: [docs/strategy-model.md](docs/strategy-model.md), section 13.
 - `GET /api/review/season?year=` returns the stored backtest (predictions, simulated probabilities and official results per race and driver). It answers 404 with the generating command when `season_review_<year>.json` does not exist.
 - `GET /api/sessions/{session_key}/drivers` returns every `session_result` row, not only the roster. Driver numbers missing from the session roster are resolved from sibling sessions of the same meeting; if none has them, the entry is an explicit fallback (`name_acronym` `#N`, `team_name` `Unknown`). Roster drivers without a result come last with `position: null`. The optional `no_classification` flag (`boolean | null`) is true when there is no result row, a null position, DNS, or no qualifying time. Positions are never invented; the UI shows `—` or `No time` instead.
 - `GET /api/predictions/race?session_key=`: 404 with an explicit message for an unknown `session_key`, for a weekend whose Grand Prix was cancelled, or for a weekend without a Race session (for example testing); 502 when OpenF1 is unavailable or rate-limiting; 500 for other failures.
@@ -226,13 +236,13 @@ f1sion/
 │   ├── app/
 │   │   ├── api/             # FastAPI REST route definitions
 │   │   ├── data/            # OpenF1 client and disk cache
-│   │   ├── ml/              # Weekend features, race predictor (baseline / XGBoost blend, Monte-Carlo), training helpers
+│   │   ├── ml/              # Weekend features, race predictor (baseline / XGBoost blend, Monte-Carlo), training helpers, race-strategy engine (strategy.py)
 │   │   │   └── artifacts/   # Local model + evaluation report (git-ignored, optional)
 │   │   ├── models/          # Pydantic schemas and data contracts
 │   │   ├── config.py        # F1SION_* environment settings (CORS origins, shutdown flag)
 │   │   └── main.py          # ASGI application entrypoint
 │   ├── cache/               # Local OpenF1 cache and ML dataset (git-ignored)
-│   ├── scripts/             # ml_dataset.py, evaluate_model.py, season_review.py, train_model.py, explore_f1.py (FastF1 exploration)
+│   ├── scripts/             # ml_dataset.py, evaluate_model.py, season_review.py, evaluate_strategy.py, train_model.py, explore_f1.py (FastF1 exploration)
 │   ├── tests/               # pytest suite (network access blocked), incl. test_ml_pipeline.py
 │   ├── pytest.ini           # pytest configuration
 │   ├── requirements.txt     # Python runtime dependencies
@@ -256,6 +266,7 @@ f1sion/
 ├── docs/
 │   ├── assets/              # README banner
 │   ├── ml-model.md          # Race model methodology, evaluation and limitations
+│   ├── strategy-model.md    # Race-strategy simulator: method, validation and limitations
 │   └── screenshots/         # README images
 │
 ├── .run/                    # PID file of the running session (git-ignored)
@@ -272,7 +283,7 @@ f1sion/
 - [x] Race prediction engine (baseline, optional XGBoost blend, Monte-Carlo; see [docs/ml-model.md](docs/ml-model.md))
 - [x] Telemetry comparison with ghost-car replay
 - [x] 2026 season review: predictions against real results (a backtest)
-- [ ] Tyre degradation and pit window strategy simulator
+- [x] Tyre degradation and pit window strategy simulator
 - [ ] Live telemetry streaming (2027 season)
 
 ---
