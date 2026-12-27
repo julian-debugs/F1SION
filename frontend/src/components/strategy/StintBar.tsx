@@ -98,8 +98,14 @@ export function LapAxis({ raceLaps, windows }: { raceLaps: number; windows: Stra
   const ticks = [1];
   for (let lap = 10; lap < raceLaps - 4; lap += 10) ticks.push(lap);
   ticks.push(raceLaps);
+  // Each period's name sits centred under its hatched zone
+  const named = windows.flatMap((w) =>
+    w.lap_start === null
+      ? []
+      : [{ type: w.type, mid: (w.lap_start - 1 + (w.until_finish ? raceLaps : (w.lap_end ?? w.lap_start))) / 2 }],
+  );
   // A period's name replaces the lap numbers it would cover
-  const clear = ticks.filter((t) => !windows.some((w) => w.lap_start !== null && t - w.lap_start > -raceLaps * 0.04 && t - w.lap_start < raceLaps * 0.08));
+  const clear = ticks.filter((t) => !named.some((n) => Math.abs(t - n.mid) < raceLaps * 0.07));
   return (
     <Row label="Lap">
       <div className="relative h-4 font-mono text-caption tabular-nums text-zinc-400">
@@ -112,18 +118,16 @@ export function LapAxis({ raceLaps, windows }: { raceLaps: number; windows: Stra
             {t}
           </span>
         ))}
-        {windows.map(
-          (w, i) =>
-            w.lap_start !== null && (
-              <span
-                key={i}
-                className="absolute top-0 rounded-sm bg-[#231a04] px-1 font-semibold leading-4 text-amber-300"
-                style={{ left: pct(w.lap_start - 1, raceLaps) }}
-              >
-                {w.type}
-              </span>
-            ),
-        )}
+        {named.map((n, i) => (
+          <span
+            key={i}
+            className="absolute top-0 -translate-x-1/2 rounded-sm bg-[#231a04] px-1 font-semibold leading-4 text-amber-300"
+            // Kept inside the axis for periods on the first or last lap
+            style={{ left: `clamp(2ch, ${pct(n.mid, raceLaps)}, calc(100% - 2ch))` }}
+          >
+            {n.type}
+          </span>
+        ))}
       </div>
     </Row>
   );

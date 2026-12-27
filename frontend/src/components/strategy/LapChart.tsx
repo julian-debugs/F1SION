@@ -204,7 +204,7 @@ export function LapChart({ analysis, scenario, open, focused, outdated }: LapCha
               return (
                 <g key={i}>
                   <rect x={from} y={PAD.top} width={to - from} height={h} fill="rgba(251,191,36,0.1)" />
-                  <text x={from + 3} y={PAD.top + h - 4} className="fill-amber-300 text-caption font-semibold">
+                  <text x={Math.min(PAD.left + w - 12, Math.max(PAD.left + 12, (from + to) / 2))} y={PAD.top + h - 4} textAnchor="middle" className="fill-amber-300 text-caption font-semibold">
                     {n.type}
                   </text>
                 </g>
